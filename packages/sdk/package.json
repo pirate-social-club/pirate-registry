@@ -4,7 +4,10 @@
   "private": true,
   "type": "module",
   "description": "Operator and buyer transactions plus the pirate-registry CLI.",
-  "exports": { ".": "./src/index.ts" },
+  "exports": {
+    ".": "./src/index.ts",
+    "./v4": "./src/v4.ts"
+  },
   "bin": { "pirate-registry": "./src/cli.ts" },
   "dependencies": {
     "@pirate-registry/resolver": "0.1.0",

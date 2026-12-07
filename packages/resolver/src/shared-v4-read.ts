@@ -77,7 +77,9 @@ async function resolutionNamespaceContext(v: Verified, tld: string, proofs: V4Na
 }
 
 /** Issuance preflight requires both fresh on-chain authority attestation and
- * fresh external namespace proof. */
+ * fresh external namespace proof. Lowering `maxAuthorityLifetime` governs
+ * future observations only, so an already-attested window is bounded by the
+ * contract's 30-day `MAX_AUTHORITY_LIFETIME` ceiling to match on-chain rules. */
 async function issuanceNamespaceContext(v: Verified, tld: string, proofs: V4NamespaceProofPort) {
   const ns = await resolutionNamespaceContext(v, tld, proofs);
   const { authority } = ns.context;
@@ -85,13 +87,14 @@ async function issuanceNamespaceContext(v: Verified, tld: string, proofs: V4Name
     && authority.evidenceHash !== ZERO_DIGEST && authority.observedAt <= v.reader.block.timestamp
     && authority.maxAuthorityLifetime > 0n && authority.maxAuthorityLifetime <= MAX_AUTHORITY_LIFETIME
     && authority.validUntil > authority.observedAt
-    && authority.validUntil - authority.observedAt <= authority.maxAuthorityLifetime,
+    && authority.validUntil - authority.observedAt <= MAX_AUTHORITY_LIFETIME,
     'authority_stale', 'V4 namespace issuance authority is unavailable');
   beforeExpiry(v.checkTime(), authority.validUntil);
   const validUntil = ns.proofValidUntil < authority.validUntil ? ns.proofValidUntil : authority.validUntil;
   beforeExpiry(v.checkTime(), validUntil);
   return {
     context: ns.context,
+    proofValidUntil: ns.proofValidUntil,
     validUntil,
     async finish() {
       await ns.finish();
@@ -149,16 +152,22 @@ export async function quoteScopeClaim(options: SharedV4SourceOptions, input: {
   await ns.finish();
   await v.finish();
   const observedAt = v.checkTime();
+  beforeExpiry(observedAt, authority.validUntil);
+  beforeExpiry(observedAt, ns.proofValidUntil);
   beforeExpiry(observedAt, proof.validUntil);
+  const verifiedValidUntil = [authority.validUntil, ns.proofValidUntil, proof.validUntil]
+    .reduce((minimum, value) => value < minimum ? value : minimum);
+  beforeExpiry(observedAt, verifiedValidUntil);
   const snapshot: SharedV4QuoteSnapshot = {
-    chainId: v.source.chainId, registry: v.source.registry,
+    chainId: v.source.chainId, registry: v.source.registry, label,
     block: { ...v.reader.block, tag: 'safe' }, authority,
+    externalValidUntil: { namespace: ns.proofValidUntil, scope: proof.validUntil },
     scope: { ...scope, submitter: getAddress(scope.submitter), grantSigner: getAddress(scope.grantSigner) },
     quote,
   };
   return {
     preparationSource: v.preparationSource, selectionSha256: v.selectionSha256,
-    authorization, snapshot, observedAt, externalScopeValidUntil: proof.validUntil,
+    authorization, snapshot, observedAt, verifiedValidUntil,
   };
 }
 

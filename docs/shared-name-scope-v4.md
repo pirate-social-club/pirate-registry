@@ -470,6 +470,17 @@ Rules:
    (avoiding arbitrary ERC-721 receiver callbacks during admin import), stores
    records at initial record version `0`, emits `RecordSet` for each record
    and `NameImported`, and does not consume free-claim budgets.
+5. Pre-opening immutability: while a namespace has `migrationRequired == true`
+   or `opened == false`, imported tokens are non-transferable, non-renewable
+   and record-immutable (`transferFrom`/`safeTransferFrom`, `renew`,
+   `setRecord` and `setRecordManager` revert `MigrationRequired()` while
+   `migrationRequired` is set, or `AuthorityUnavailable()` while `!opened`).
+   This guarantees imported holder, expiry, locked renewal price and records
+   remain identical to the reconciled inventory across multiple import batches
+   through the exact opening block, preventing two simultaneously spendable
+   authoritative copies. Once the namespace opens (`opened == true` and
+   `migrationRequired == false`), all holder rights are permanently active even
+   if new issuance is later disabled or authority lapses.
 
 ## Holder rights, renewals and record version on transfer
 
@@ -514,14 +525,42 @@ V4 separates resolution from issuance preflight in
   It refuses on changed delegation or expired external proof, and bounds
   returned DNS TTL by `min(token.expiry, proof.validUntil) - now`.
 * `quoteScopeClaim` (issuance preflight) enforces `authority.issuanceEnabled`,
-  unexpired `authority.validUntil > now`,
-  `authority.validUntil - authority.observedAt <= authority.maxAuthorityLifetime`,
-  current enabled scope matching the namespace epoch, and `proofs.verifyScope`.
+  unexpired `authority.validUntil > now`, `0 < authority.maxAuthorityLifetime <= 30 days`,
+  `authority.validUntil - authority.observedAt <= 30 days` (the contract's
+  `MAX_AUTHORITY_LIFETIME` hard ceiling, so lowering `maxAuthorityLifetime` for
+  future observations never disagrees with on-chain eligibility of an already-attested
+  window), current enabled scope matching the namespace epoch, and both
+  `proofs.verifyNamespace` and `proofs.verifyScope`. After the final async
+  `v.finish()` recheck, it revalidates `authority.validUntil`, the external
+  namespace proof deadline and the external scope proof deadline against the
+  latest clock, and binds both the exact quoted `label` and
+  `externalValidUntil: { namespace, scope }` directly inside the returned
+  `SharedV4QuoteSnapshot`.
 * `packages/resolver/src/shared-v4-source.ts` and
   `packages/sdk/src/shared-names-v4.ts` accept chain IDs `4326 | 6343 | 31337`,
   drop `acceptanceTypedDataV4` and rolling scope expiry checks, read
-  `minFreeLabelLength` from policy/quote and `grantSigner` from scope, and
-  regenerate V4 compiled ABI, source/initcode/runtime template SHA-256
-  fingerprints and compiler immutable offsets from the real `solc 0.8.30`
-  artifact. `packages/sdk/src/shared-v4-receipts.ts` decodes 2-argument
-  `claimFreeName(claim, grantSignature)`.
+  `minFreeLabelLength` from policy/quote and `grantSigner` from scope, enforce
+  `input.label === snapshot.label` and mandatory `snapshot.externalValidUntil`
+  bounds (bounding `claim.deadline` strictly before `min(authority.validUntil,
+  externalValidUntil.namespace, externalValidUntil.scope)` as well as
+  `block.timestamp + 900`), and regenerate V4 compiled ABI, source/initcode/runtime
+  template SHA-256 fingerprints and compiler immutable offsets from the real
+  `solc 0.8.30` artifact. `packages/sdk/src/shared-v4-receipts.ts` decodes
+  2-argument `claimFreeName(claim, grantSignature)`.
+
+## Consumer import paths (assignment 2 and downstream callers)
+
+Root package entrypoints (`@pirate-registry/resolver` and
+`@pirate-registry/sdk`) retain the frozen V2/V3 exports unchanged. V4
+consumers import the dedicated opt-in subpath entrypoints:
+
+* `@pirate-registry/resolver/v4`: exports `verifySharedSourceV4`,
+  `parseSharedRegistrySourceV4`, `sharedSourceSha256V4`, `quoteScopeClaim`,
+  `resolveSharedNameV4`, `sharedRegistryV4Abi`, `sharedRegistryV4Build`,
+  `sharedRegistryV4Immutables`, `sharedRegistryV4Sizes` and the V4 source,
+  proof-port and context types.
+* `@pirate-registry/resolver/abi/v4`: raw generated JSON bundle
+  (`packages/resolver/abi/shared-name-registry-v4.json`).
+* `@pirate-registry/sdk/v4`: exports `scopeAuthorizationTypedDataV4`,
+  `claimTypedDataV4`, `prepareSharedClaimV4`, `reconcileSharedClaimV4` and the
+  V4 claim, quote-snapshot and recovery types.

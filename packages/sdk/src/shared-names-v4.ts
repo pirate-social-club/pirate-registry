@@ -55,6 +55,7 @@ export interface FreeClaimV4 {
 export interface SharedV4QuoteSnapshot {
   chainId: number;
   registry: Address;
+  label: string;
   block: { tag: 'safe'; number: bigint; hash: Hex; timestamp: bigint };
   authority: {
     authorizationHash: Hex;
@@ -68,6 +69,10 @@ export interface SharedV4QuoteSnapshot {
     issuanceEnabled: boolean;
     opened: boolean;
     migrationManifestHash: Hex;
+  };
+  externalValidUntil: {
+    namespace: bigint;
+    scope: bigint;
   };
   scope: ScopeStateV4;
   quote: {
@@ -174,23 +179,26 @@ export function claimTypedDataV4(abi: Abi, source: SharedV4SourceSelection, clai
 
 /**
  * Pure preflight over an already source-verified, canonical safe-block snapshot.
- * It checks recorded authorization, not external HNS/Directory evidence. The
- * caller must revalidate source, evidence and time before signing/submission.
- * Optional `mandateValidUntil` bounds the deadline by an independent external
- * community mandate end date when one is earlier than namespace `validUntil`.
+ * Each snapshot is bound to its exact quoted `label` and verified external
+ * `namespace` and `scope` proof deadlines. The caller must revalidate source,
+ * evidence and time before signing/submission.
  */
 export function prepareSharedClaimV4(abi: Abi, source: SharedV4SourceSelection,
   snapshot: SharedV4QuoteSnapshot, authorization: ScopeAuthorizationV4,
-  input: { requestId: Hex; label: string; recipient: Address }, now: bigint, timing: SharedV4Timing,
-  mandateValidUntil?: bigint) {
+  input: { requestId: Hex; label: string; recipient: Address }, now: bigint, timing: SharedV4Timing) {
   selected(abi, source);
   nonzero32(input.requestId);
   requireCanonicalSharedLabel(input.label);
+  requireCanonicalSharedLabel(snapshot.label);
+  requireV4(input.label === snapshot.label, 'v4_label_mismatch');
   const recipient = nonzeroAddress(input.recipient);
-  const { block, scope, quote, authority } = snapshot;
+  const { block, scope, quote, authority, externalValidUntil } = snapshot;
   nonzero32(block.hash);
   requireV4(snapshot.chainId === source.chainId && getAddress(snapshot.registry) === getAddress(source.registry)
     && block.tag === 'safe' && block.number >= 0n, 'v4_snapshot_binding');
+  requireV4(externalValidUntil !== null && typeof externalValidUntil === 'object', 'v4_snapshot_binding');
+  uint64(externalValidUntil.namespace, true);
+  uint64(externalValidUntil.scope, true);
   uint64(now);
   uint64(block.timestamp);
   requireV4(now >= block.timestamp, 'v4_clock');
@@ -204,11 +212,12 @@ export function prepareSharedClaimV4(abi: Abi, source: SharedV4SourceSelection,
   requireV4(Number.isInteger(minLen) && minLen >= 1 && minLen <= 63, 'v4_policy');
   requireV4(input.label.length >= minLen, 'v4_not_free');
   requireV4(authority.issuanceEnabled && !authority.migrationRequired && authority.validUntil > now
+    && externalValidUntil.namespace > now
     && authority.observedAt <= block.timestamp && authority.validUntil > authority.observedAt
     && authority.maxAuthorityLifetime > 0n && authority.maxAuthorityLifetime <= MAX_AUTHORITY_LIFETIME
-    && authority.validUntil - authority.observedAt <= authority.maxAuthorityLifetime,
+    && authority.validUntil - authority.observedAt <= MAX_AUTHORITY_LIFETIME,
     'v4_authority_unavailable');
-  requireV4(scope.enabled, 'v4_scope_unavailable');
+  requireV4(scope.enabled && externalValidUntil.scope > now, 'v4_scope_unavailable');
   requireV4(scope.authorizationHash === authorizationHash && quote.scopeAuthorizationHash === authorizationHash
     && scope.namespaceAuthorizationHash === authorization.namespaceAuthorizationHash
     && authority.authorizationHash === authorization.namespaceAuthorizationHash
@@ -229,17 +238,14 @@ export function prepareSharedClaimV4(abi: Abi, source: SharedV4SourceSelection,
   const budgets = [timing.signingMarginSeconds, timing.inclusionMarginSeconds];
   const total = budgets.reduce((sum, value) => sum + value, 0);
   requireV4(budgets.every(value => Number.isSafeInteger(value) && value > 0) && total <= 900, 'v4_timing');
-  const caps = [block.timestamp + 900n, authority.validUntil - 1n];
-  if (mandateValidUntil !== undefined) {
-    uint64(mandateValidUntil, true);
-    requireV4(mandateValidUntil > now, 'v4_scope_unavailable');
-    caps.push(mandateValidUntil - 1n);
-  }
-  const deadline = caps.reduce((minimum, value) => value < minimum ? value : minimum);
+  const verifiedValidUntil = [authority.validUntil, externalValidUntil.namespace, externalValidUntil.scope]
+    .reduce((minimum, value) => value < minimum ? value : minimum);
+  const deadline = [block.timestamp + 900n, verifiedValidUntil - 1n]
+    .reduce((minimum, value) => value < minimum ? value : minimum);
   requireV4(deadline - now >= BigInt(total), 'v4_claim_window_insufficient');
   const claim: Readonly<FreeClaimV4> = Object.freeze({
     requestId: input.requestId,
-    communityId: authorization.communityId, namespaceId: authorization.namespaceId, label: input.label,
+    communityId: authorization.communityId, namespaceId: authorization.namespaceId, label: snapshot.label,
     recipient, generation: quote.generation, authorityRevision: quote.authorityRevision,
     policyRevision: quote.policyRevision, scopeRevision: scope.revision, scopeAuthorizationHash: authorizationHash,
     issuedAt: block.timestamp, deadline, years_: 1, maxCost: 0n,
@@ -250,6 +256,8 @@ export function prepareSharedClaimV4(abi: Abi, source: SharedV4SourceSelection,
     requestHash: hashTypedData(claimTypedDataV4(abi, source, claim)),
     quoteBlock: Object.freeze({ ...block }), renewalToken: getAddress(quote.renewalToken),
     annualRenewalPrice: quote.annualRenewalPrice, authorityValidUntil: authority.validUntil,
+    verifiedValidUntil,
+    externalValidUntil: Object.freeze({ ...externalValidUntil }),
     grantSigner: getAddress(scope.grantSigner),
     timing: Object.freeze({ ...timing }),
     submitBy: deadline - BigInt(timing.inclusionMarginSeconds),

@@ -694,6 +694,7 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         Status state = _status(tokenId);
         if (state != Status.Active && state != Status.Grace) revert NotRenewable(state);
         TokenState storage t = _tokens[tokenId];
+        _requireHolderMutationsOpen(t.namespaceId);
         uint256 expiry = uint256(t.expiry) + uint256(years_) * YEAR;
         if (expiry > block.timestamp + MAX_REMAINING) revert TermTooLong();
         uint256 cost = t.annualRenewalPrice * years_;
@@ -710,6 +711,7 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
 
     function setRecord(uint256 tokenId, bytes32 key, bytes calldata value) external {
         if (_status(tokenId) != Status.Active) revert NotActive(tokenId);
+        _requireHolderMutationsOpen(_tokens[tokenId].namespaceId);
         if (msg.sender != _ownerOf(tokenId) && msg.sender != _managers[tokenId]) revert Unauthorized();
         if (value.length > MAX_RECORD_BYTES) revert RecordTooLarge();
         uint64 version = _recordVersions[tokenId];
@@ -723,6 +725,7 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
 
     function setRecordManager(uint256 tokenId, address manager) external {
         if (_status(tokenId) != Status.Active) revert NotActive(tokenId);
+        _requireHolderMutationsOpen(_tokens[tokenId].namespaceId);
         if (msg.sender != _ownerOf(tokenId)) revert Unauthorized();
         _managers[tokenId] = manager;
         emit RecordManagerSet(tokenId, manager);
@@ -1116,9 +1119,18 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         );
     }
 
+    function _requireHolderMutationsOpen(bytes32 namespaceId) private view {
+        Authority storage a = _authorities[namespaceId];
+        if (a.migrationRequired) revert MigrationRequired();
+        if (!a.opened) revert AuthorityUnavailable();
+    }
+
     function _update(address to, uint256 tokenId, address auth) internal override returns (address) {
         address from = _ownerOf(tokenId);
-        if (from != address(0) && to != address(0) && _status(tokenId) != Status.Active) revert NotActive(tokenId);
+        if (from != address(0) && to != address(0)) {
+            if (_status(tokenId) != Status.Active) revert NotActive(tokenId);
+            _requireHolderMutationsOpen(_tokens[tokenId].namespaceId);
+        }
         bool ownerChanged = from != address(0) && from != to;
         if (ownerChanged && _managers[tokenId] != address(0)) {
             delete _managers[tokenId];

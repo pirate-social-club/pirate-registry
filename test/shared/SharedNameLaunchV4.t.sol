@@ -476,6 +476,51 @@ contract SharedNameLaunchV4Test is SharedNameRegistryV4TestBase {
         vm.stopPrank();
     }
 
+    function testCapReductionPreservesExistingAttestationEligibilityAndRestrictsFutureRefreshes() public {
+        bytes32 cappedNs = _namespaceWith("capped", false, admin, treasury, 10_000, 30 days, 8);
+        vm.warp(vm.getBlockTimestamp() + 10);
+        uint64 obs = uint64(vm.getBlockTimestamp());
+        vm.prank(refresher);
+        registry.refreshNamespace(
+            cappedNs, keccak256("fixture-hns-authorization"), keccak256("14d-proof"), obs, uint64(obs + 14 days), 1, 1
+        );
+
+        // Lower maxAuthorityLifetime to 1 day while the 14-day attestation is live.
+        vm.prank(admin);
+        registry.setMaxAuthorityLifetime(cappedNs, 1 days);
+        assertEq(registry.authority(cappedNs).maxAuthorityLifetime, 1 days);
+
+        // Existing 14-day attestation remains eligible on chain for quote and claimFreeName.
+        assertTrue(registry.quote(cappedNs, COMMUNITY, "memberone").issuanceEnabled);
+        assertEq(registry.ownerOf(_submit(_claimFor(cappedNs, COMMUNITY, "memberone", memberA))), memberA);
+
+        // Future refresh cannot exceed the lowered 1-day cap, while a <= 1-day refresh succeeds.
+        vm.warp(vm.getBlockTimestamp() + 15 days);
+        uint64 later = uint64(vm.getBlockTimestamp());
+        vm.expectRevert(IShared.InvalidConfiguration.selector);
+        vm.prank(refresher);
+        registry.refreshNamespace(
+            cappedNs,
+            keccak256("fixture-hns-authorization"),
+            keccak256("too-long-after-cap"),
+            later,
+            uint64(later + 2 days),
+            1,
+            2
+        );
+        vm.prank(refresher);
+        registry.refreshNamespace(
+            cappedNs,
+            keccak256("fixture-hns-authorization"),
+            keccak256("within-cap"),
+            later,
+            uint64(later + 1 days),
+            1,
+            2
+        );
+        assertEq(registry.authority(cappedNs).validUntil, later + 1 days);
+    }
+
     // ------------------------------------------------------------------
     // Acceptance 4 + t29 review: Pre-opening import and migrationRequired=true
     // full lifecycle (import -> finalize/open -> verify -> disable -> import refused)
@@ -508,27 +553,45 @@ contract SharedNameLaunchV4Test is SharedNameRegistryV4TestBase {
         uint64 activeExpiry = uint64(vm.getBlockTimestamp() + 200 days);
         uint64 graceExpiry = uint64(vm.getBlockTimestamp() - 5 days);
 
-        IShared.ImportedName[] memory batch = new IShared.ImportedName[](2);
-        batch[0] = IShared.ImportedName({
-            label: "memberone", holder: memberA, expiry: activeExpiry, annualRenewalPrice: 3e6, records: recs
-        });
-        batch[1] = IShared.ImportedName({
-            label: "membertwo",
-            holder: memberB,
-            expiry: graceExpiry,
-            annualRenewalPrice: 0,
-            records: new IShared.ImportedRecord[](0)
-        });
+        // Import in multiple batches before finalization.
+        {
+            IShared.ImportedName[] memory batch1 = new IShared.ImportedName[](1);
+            batch1[0] = IShared.ImportedName({
+                label: "memberone", holder: memberA, expiry: activeExpiry, annualRenewalPrice: 3e6, records: recs
+            });
+            IShared.ImportedName[] memory batch2 = new IShared.ImportedName[](1);
+            batch2[0] = IShared.ImportedName({
+                label: "membertwo",
+                holder: memberB,
+                expiry: graceExpiry,
+                annualRenewalPrice: 0,
+                records: new IShared.ImportedRecord[](0)
+            });
 
-        vm.prank(admin);
-        registry.importNames(migNs, batch);
+            vm.startPrank(admin);
+            registry.importNames(migNs, batch1);
+            registry.importNames(migNs, batch2);
+            vm.expectRevert(IShared.Unavailable.selector);
+            registry.importNames(migNs, batch1);
+            vm.stopPrank();
+        }
 
-        // Duplicate import reverts Unavailable.
-        IShared.ImportedName[] memory dup = new IShared.ImportedName[](1);
-        dup[0] = batch[0];
-        vm.prank(admin);
-        vm.expectRevert(IShared.Unavailable.selector);
-        registry.importNames(migNs, dup);
+        // Before migration finalization/opening, imported names are frozen against
+        // transfers, renewals, record edits and record-manager changes.
+        {
+            (uint256 preIdA,,) = registry.currentToken(migNs, "memberone");
+            _fundBuyer(memberA, 10e6);
+            vm.startPrank(memberA);
+            vm.expectRevert(IShared.MigrationRequired.selector);
+            registry.transferFrom(memberA, stranger, preIdA);
+            vm.expectRevert(IShared.MigrationRequired.selector);
+            registry.setRecord(preIdA, urlKey, bytes("https://mutated.invalid"));
+            vm.expectRevert(IShared.MigrationRequired.selector);
+            registry.setRecordManager(preIdA, stranger);
+            vm.expectRevert(IShared.MigrationRequired.selector);
+            registry.renew(preIdA, 1, 3e6, vm.getBlockTimestamp());
+            vm.stopPrank();
+        }
 
         // Finalize migration and open atomically bound to reconciled inventory digest.
         bytes32 manifestHash = keccak256("pirate.shared-names-migration/1:reconciled-inventory");
@@ -573,23 +636,79 @@ contract SharedNameLaunchV4Test is SharedNameRegistryV4TestBase {
             assertEq(registry.expiresAt(idB), graceExpiry);
         }
 
-        // Disable issuance and verify importNames stays permanently closed.
+        // Disable issuance and verify importNames stays permanently closed, while
+        // holder rights (records, record manager, renewal and transfer) still work.
         vm.prank(admin);
         registry.setNamespaceIssuance(migNs, false);
         assertFalse(registry.authority(migNs).issuanceEnabled);
         assertTrue(registry.authority(migNs).opened);
 
-        IShared.ImportedName[] memory late = new IShared.ImportedName[](1);
-        late[0] = IShared.ImportedName({
-            label: "memberthree",
-            holder: stranger,
-            expiry: activeExpiry,
+        {
+            IShared.ImportedName[] memory late = new IShared.ImportedName[](1);
+            late[0] = IShared.ImportedName({
+                label: "memberthree",
+                holder: stranger,
+                expiry: activeExpiry,
+                annualRenewalPrice: 0,
+                records: new IShared.ImportedRecord[](0)
+            });
+            vm.prank(admin);
+            vm.expectRevert(IShared.NamespaceAlreadyOpened.selector);
+            registry.importNames(migNs, late);
+        }
+
+        {
+            (uint256 idA,,) = registry.currentToken(migNs, "memberone");
+            vm.startPrank(memberA);
+            registry.setRecord(idA, urlKey, bytes("https://updated-after-disable.pirate"));
+            registry.setRecordManager(idA, submitter);
+            registry.renew(idA, 1, 3e6, vm.getBlockTimestamp());
+            registry.transferFrom(memberA, stranger, idA);
+            vm.stopPrank();
+            assertEq(registry.ownerOf(idA), stranger);
+            assertEq(registry.expiresAt(idA), activeExpiry + 365 days);
+            assertEq(registry.recordVersion(idA), 1);
+            assertEq(registry.recordManager(idA), address(0));
+        }
+    }
+
+    function testUnopenedCleanNamespaceAlsoFreezesImportedTokensUntilOpening() public {
+        vm.prank(admin);
+        bytes32 cleanNs = registry.registerNamespace("cleanimport", false, admin, treasury, 10_000, 14 days);
+        IShared.ImportedName[] memory batch = new IShared.ImportedName[](1);
+        batch[0] = IShared.ImportedName({
+            label: "preopenname",
+            holder: memberA,
+            expiry: uint64(vm.getBlockTimestamp() + 100 days),
             annualRenewalPrice: 0,
             records: new IShared.ImportedRecord[](0)
         });
         vm.prank(admin);
-        vm.expectRevert(IShared.NamespaceAlreadyOpened.selector);
-        registry.importNames(migNs, late);
+        registry.importNames(cleanNs, batch);
+        (uint256 id,,) = registry.currentToken(cleanNs, "preopenname");
+
+        vm.startPrank(memberA);
+        vm.expectRevert(IShared.AuthorityUnavailable.selector);
+        registry.transferFrom(memberA, stranger, id);
+        vm.expectRevert(IShared.AuthorityUnavailable.selector);
+        registry.setRecord(id, RecordKeys.text("url"), bytes("https://x"));
+        vm.expectRevert(IShared.AuthorityUnavailable.selector);
+        registry.renew(id, 1, 0, vm.getBlockTimestamp());
+        vm.stopPrank();
+
+        vm.prank(admin);
+        registry.attestNamespace(
+            cleanNs,
+            keccak256("clean-auth"),
+            keccak256("clean-proof"),
+            uint64(vm.getBlockTimestamp()),
+            uint64(vm.getBlockTimestamp() + 14 days),
+            true,
+            bytes32(0)
+        );
+        vm.prank(memberA);
+        registry.transferFrom(memberA, stranger, id);
+        assertEq(registry.ownerOf(id), stranger);
     }
 
     // ------------------------------------------------------------------

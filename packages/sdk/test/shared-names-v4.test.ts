@@ -38,7 +38,7 @@ function fixture() {
   };
   const authorizationHash = hashTypedData(scopeAuthorizationTypedDataV4(abi, source, authorization));
   const snapshot: SharedV4QuoteSnapshot = {
-    chainId: 31337, registry: source.registry,
+    chainId: 31337, registry: source.registry, label: 'member001',
     block: { tag: 'safe', number: 10n, hash: h('8'), timestamp: 1000n },
     authority: {
       authorizationHash: authorization.namespaceAuthorizationHash, evidenceHash: h('b'),
@@ -46,6 +46,7 @@ function fixture() {
       revision: 1n, freshnessVersion: 1n, migrationRequired: false, issuanceEnabled: true,
       opened: true, migrationManifestHash: h('0'),
     },
+    externalValidUntil: { namespace: 3500n, scope: 3600n },
     scope: {
       submitter: '0x4444444444444444444444444444444444444444',
       grantSigner: '0x3333333333333333333333333333333333333333',
@@ -63,8 +64,8 @@ function fixture() {
   };
   const input = { requestId: h('9'), label: 'member001', recipient: authorization.controller };
   const timing = { signingMarginSeconds: 60, inclusionMarginSeconds: 60 };
-  const prepare = (now = 1000n, mandateValidUntil?: bigint) =>
-    prepareSharedClaimV4(abi, source, snapshot, authorization, input, now, timing, mandateValidUntil);
+  const prepare = (now = 1000n) =>
+    prepareSharedClaimV4(abi, source, snapshot, authorization, input, now, timing);
   return { source, authorization, snapshot, input, timing, prepare };
 }
 
@@ -88,11 +89,32 @@ test('unverified B cannot borrow A scope even in the same namespace', () => {
   assert.throws(() => f.prepare(), /v4_scope_binding/);
 });
 
-test('independent external mandate end date bounds deadlines and refuses once elapsed', () => {
+test('swapping label against verified snapshot is refused', () => {
   const f = fixture();
-  assert.equal(f.prepare(1000n, 1500n).claim.deadline, 1499n);
-  assert.throws(() => f.prepare(1500n, 1500n), /v4_scope_unavailable/);
-  assert.throws(() => f.prepare(1000n, 1120n), /v4_claim_window_insufficient/);
+  f.input.label = 'member002';
+  assert.throws(() => f.prepare(), /v4_label_mismatch/);
+});
+
+test('verified external namespace and scope proof bounds cap deadlines and refuse expired evidence', () => {
+  const f = fixture();
+  f.snapshot.externalValidUntil.scope = 1500n;
+  assert.equal(f.prepare(1000n).claim.deadline, 1499n);
+  assert.throws(() => f.prepare(1500n), /v4_scope_unavailable/);
+  assert.throws(() => f.prepare(1380n), /v4_claim_window_insufficient/);
+
+  f.snapshot.externalValidUntil.scope = 3600n;
+  f.snapshot.externalValidUntil.namespace = 1400n;
+  assert.equal(f.prepare(1000n).claim.deadline, 1399n);
+  assert.throws(() => f.prepare(1400n), /v4_authority_unavailable/);
+  assert.throws(() => f.prepare(1280n), /v4_claim_window_insufficient/);
+});
+
+test('lowering maxAuthorityLifetime below an already-attested window still prepares matching on-chain eligibility', () => {
+  const f = fixture();
+  f.snapshot.authority.maxAuthorityLifetime = 60n;
+  f.snapshot.authority.validUntil = f.snapshot.authority.observedAt + 14n * 86400n;
+  f.snapshot.quote.authorityValidUntil = f.snapshot.authority.validUntil;
+  assert.equal(f.prepare().claim.deadline, 1900n);
 });
 
 test('revoked and unconfigured scopes refuse independently of quote flags', () => {
@@ -154,14 +176,18 @@ test('caps and per-scope grant-signer submitter separation remain enforced', () 
 test('configurable minFreeLabelLength enforces 7/8/9 boundaries and premiums/reservations refuse free flow', () => {
   const f = fixture();
   f.snapshot.quote.minFreeLabelLength = 9;
+  f.snapshot.label = 'seven77';
   f.input.label = 'seven77';
   assert.throws(() => f.prepare(), /v4_not_free/);
+  f.snapshot.label = 'eight888';
   f.input.label = 'eight888';
   assert.throws(() => f.prepare(), /v4_not_free/);
+  f.snapshot.label = 'nine99999';
   f.input.label = 'nine99999';
   assert.equal(f.prepare().claim.label, 'nine99999');
 
   f.snapshot.quote.minFreeLabelLength = 7;
+  f.snapshot.label = 'seven77';
   f.input.label = 'seven77';
   assert.equal(f.prepare().claim.label, 'seven77');
 
@@ -172,6 +198,7 @@ test('configurable minFreeLabelLength enforces 7/8/9 boundaries and premiums/res
   assert.throws(() => f.prepare(), /v4_reserved/);
   f.snapshot.quote.reservedFor = f.input.recipient;
   for (const label of ['short', 'Member001', 'ab--cdefg', 'member001\n']) {
+    f.snapshot.label = label;
     f.input.label = label;
     assert.throws(() => f.prepare());
   }

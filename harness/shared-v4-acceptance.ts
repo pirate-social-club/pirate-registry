@@ -232,9 +232,13 @@ async function main() {
       const extUntil = opts.now() + 3600n;
       const quoted = await quoteScopeClaim(opts, { tld, label, authorization: scopeAuth },
         makeProofs(authHash, extUntil, scopeAuth.evidenceHash));
+      assert.equal(quoted.snapshot.label, label);
+      assert.throws(() => prepareSharedClaimV4(v4Artifact.abi, quoted.preparationSource, quoted.snapshot,
+        quoted.authorization, { requestId: keccak256(stringToHex(`${reqTag}-swap`)), label: `${label}x`, recipient },
+        quoted.observedAt, timing), /v4_label_mismatch/);
       const prepared = prepareSharedClaimV4(v4Artifact.abi, quoted.preparationSource, quoted.snapshot,
         quoted.authorization, { requestId: keccak256(stringToHex(reqTag)), label, recipient },
-        quoted.observedAt, timing, quoted.externalScopeValidUntil);
+        quoted.observedAt, timing);
       const grantSig = await grantSigner.signTypedData(claimTypedDataV4(v4Artifact.abi, quoted.preparationSource, prepared.claim));
       const data = encodeFunctionData({ abi: v4Artifact.abi, functionName: 'claimFreeName', args: [prepared.claim, grantSig] });
       const nonce = await publicClient.getTransactionCount({ address: submitter.address });
@@ -353,14 +357,18 @@ async function main() {
       pirateNs, pirateAuthHash, keccak256(stringToHex('pirate-evidence-2')),
       refreshNow, refreshNow + 7n * 86400n, 1n, 1n,
     ]);
+    // Lower maxAuthorityLifetime below the live 7-day attestation: official readers
+    // still agree with on-chain eligibility and complete the free claim.
+    await writeReg(0, 'setMaxAuthorityLifetime', [pirateNs, 3600n]);
     await settle();
     const pirateIdC = await claimViaPlatform('pirate', pirateScopeAuth, pirateAuthHash, 'memberthree', memberA.address, 'req-c');
     assert.equal(await publicClient.readContract({ address: registry, abi: v4Artifact.abi, functionName: 'effectiveOwner', args: [pirateIdC] }), memberA.address);
 
     // -----------------------------------------------------------------------
     // Acceptance 4: Complete migrationRequired=true pre-opening import
-    // lifecycle (import -> finalize & open -> verify via getter & resolver ->
-    // disable issuance -> verify importNames stays permanently closed).
+    // lifecycle (multi-batch import -> pre-opening immutability -> finalize &
+    // open -> resolver verify -> disable issuance -> permanent import latch +
+    // holder rights still work).
     // -----------------------------------------------------------------------
     const migNs = sharedNamespaceIdFor('migpirate');
     const migAuthHash = keccak256(stringToHex('hns-migpirate-auth-1'));
@@ -375,6 +383,22 @@ async function main() {
       annualRenewalPrice: 2_000_000n,
       records: [{ key: textKey('wallet'), value: stringToHex(memberA.address) }],
     }]]);
+    await writeReg(0, 'importNames', [migNs, [{
+      label: 'importedtwo',
+      holder: memberB.address,
+      expiry: importedExpiry,
+      annualRenewalPrice: 0n,
+      records: [{ key: textKey('wallet'), value: stringToHex(memberB.address) }],
+    }]]);
+    const [importedIdOne] = await publicClient.readContract({
+      address: registry, abi: v4Artifact.abi, functionName: 'currentToken', args: [migNs, 'importedone'],
+    }) as [bigint, bigint, number];
+    // Pre-opening immutability: holder cannot transfer, edit records, set manager or renew before opening.
+    await expectRegRevert(5, 'transferFrom', [memberA.address, memberB.address, importedIdOne]);
+    await expectRegRevert(5, 'setRecord', [importedIdOne, textKey('wallet'), stringToHex(memberB.address)]);
+    await expectRegRevert(5, 'setRecordManager', [importedIdOne, submitter.address]);
+    await expectRegRevert(5, 'renew', [importedIdOne, 1, 2_000_000n, (await currentNow()) + 600n]);
+
     await writeReg(0, 'attestNamespace', [
       migNs, migAuthHash, keccak256(stringToHex('mig-evidence-1')),
       migNow, migNow + 7n * 86400n, true, migManifestHash,
@@ -391,12 +415,23 @@ async function main() {
 
     await writeReg(0, 'setNamespaceIssuance', [migNs, false]);
     await expectRegRevert(0, 'importNames', [migNs, [{
-      label: 'importedtwo',
+      label: 'importedthree',
       holder: memberB.address,
       expiry: importedExpiry,
       annualRenewalPrice: 0n,
       records: [],
     }]]);
+
+    // After opening and disabling issuance, holder rights still work cleanly.
+    await writeUsdc(0, 'mint', [memberA.address, 10_000_000n]);
+    await writeUsdc(5, 'approve', [registry, 10_000_000n]);
+    await writeReg(5, 'setRecord', [importedIdOne, textKey('wallet'), stringToHex('updated-after-disable')]);
+    await writeReg(5, 'renew', [importedIdOne, 1, 2_000_000n, (await currentNow()) + 600n]);
+    await writeReg(5, 'transferFrom', [memberA.address, memberB.address, importedIdOne]);
+    assert.equal(
+      await publicClient.readContract({ address: registry, abi: v4Artifact.abi, functionName: 'effectiveOwner', args: [importedIdOne] }),
+      memberB.address,
+    );
 
     console.log(JSON.stringify({
       schema: 'pirate.shared-v4-local-acceptance/1',

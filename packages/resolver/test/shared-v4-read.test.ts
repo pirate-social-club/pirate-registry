@@ -86,16 +86,19 @@ async function fixture(t: TestContext, overrideChainId: 31337 | 6343 | 4326 = 31
     now: 1005n, safeTimestamp: 1000n, safeHashRecheck: safeHash,
     deploymentInput: encodeDeployData({ abi, bytecode: initCode, args: [deployer, paymentToken, deployer] }),
     authorityValidUntil: baseAuthority.validUntil, authorityIssuanceEnabled: true,
+    maxAuthorityLifetime: baseAuthority.maxAuthorityLifetime,
     scopeEnabled: true, externalNamespaceValidUntil: 1600n,
     namespaceHash: baseAuthority.authorizationHash, externalScopeEvidence: authorization.evidenceHash,
     externalScopeValidUntil: 1550n, expiry: 1200n, recordVersion: 0n, hasARecord: true,
     recordedHash: h('0'), recordedToken: 0n, recordedBlock: 0n,
     claimBlockReorg: false, claimBlockReads: 0, receiptLogPresent: true, wrongEvent: false, receiptsSucceeded: true,
+    advanceClockOnSafeRecheck: 0n,
   };
   const currentAuthority = () => ({
     ...baseAuthority,
     validUntil: state.authorityValidUntil,
     issuanceEnabled: state.authorityIssuanceEnabled,
+    maxAuthorityLifetime: state.maxAuthorityLifetime,
   });
   const profile = () => ({
     schema: 'pirate.shared-registry-source/4', protocolVersion: 4, sourceCommit,
@@ -217,7 +220,12 @@ async function fixture(t: TestContext, overrideChainId: 31337 | 6343 | 4326 = 31
       case 'eth_getBlockByNumber':
         switch (args[0]) {
           case 'safe': return block(30n, safeHash, state.safeTimestamp);
-          case '0x1e': return block(30n, state.safeHashRecheck, state.safeTimestamp);
+          case '0x1e':
+            if (state.advanceClockOnSafeRecheck > 0n) {
+              state.now += state.advanceClockOnSafeRecheck;
+              state.advanceClockOnSafeRecheck = 0n;
+            }
+            return block(30n, state.safeHashRecheck, state.safeTimestamp);
           case '0x5': return block(5n, deployment.blockHash, 800n);
           case '0x14':
             state.claimBlockReads += 1;
@@ -282,7 +290,7 @@ async function fixture(t: TestContext, overrideChainId: 31337 | 6343 | 4326 = 31
   async function originalClaim() {
     const checked = await quote();
     const prepared = prepareSharedClaimV4(abi, checked.preparationSource, checked.snapshot, checked.authorization,
-      { requestId, label, recipient }, checked.observedAt, timing, checked.externalScopeValidUntil);
+      { requestId, label, recipient }, checked.observedAt, timing);
     // A disposable fixture key signs bytes locally so relay recovery checks the real signed hash.
     const data = encodeFunctionData({ abi, functionName: 'claimFreeName', args: [prepared.claim, '0x12'] });
     const raw = await localSubmitter.signTransaction({
@@ -337,18 +345,39 @@ test('V4 source verifies exact selected profile, MegaETH mainnet 4326, calldata 
   assert.equal(mainnetChecked.source.chainId, 4326);
 });
 
-test('V4 quote binds both proof ports, counters and preparation to one canonical safe block', async t => {
+test('V4 quote binds label, both proof ports, cap reduction compatibility and preparation to one safe block', async t => {
   const f = await fixture(t);
+  // Lowering maxAuthorityLifetime below the already-attested window agrees with on-chain eligibility.
+  f.state.maxAuthorityLifetime = 60n;
   const q = await f.quote();
   assert.equal(q.snapshot.block.hash, safeHash);
   assert.equal(q.snapshot.block.tag, 'safe');
+  assert.equal(q.snapshot.label, label);
+  assert.equal(q.snapshot.externalValidUntil.namespace, 1600n);
+  assert.equal(q.snapshot.externalValidUntil.scope, 1550n);
+  assert.equal(q.verifiedValidUntil, 1550n);
   assert.equal(q.snapshot.quote.scopeClaimsRemaining, 4n);
   assert.equal(q.snapshot.scope.grantSigner, grantSigner);
   assert.equal(q.selectionSha256, f.options().expectedSourceSha256);
   const prepared = prepareSharedClaimV4(abi, q.preparationSource, q.snapshot, q.authorization,
-    { requestId, label, recipient }, q.observedAt, timing, q.externalScopeValidUntil);
+    { requestId, label, recipient }, q.observedAt, timing);
   assert.equal(prepared.claim.deadline, 1549n);
   assert.deepEqual(f.checks, ['scope', 'namespace']);
+
+  // Swapping label against a verified snapshot is refused.
+  assert.throws(() => prepareSharedClaimV4(abi, q.preparationSource, q.snapshot, q.authorization,
+    { requestId, label: 'member002', recipient }, q.observedAt, timing), /v4_label_mismatch/);
+
+  // Tighter namespace proof bound propagates into snapshot and caps claim.deadline.
+  f.state.externalNamespaceValidUntil = 1400n;
+  const qTightNs = await f.quote();
+  assert.equal(qTightNs.verifiedValidUntil, 1400n);
+  assert.equal(qTightNs.snapshot.externalValidUntil.namespace, 1400n);
+  const prepTightNs = prepareSharedClaimV4(abi, qTightNs.preparationSource, qTightNs.snapshot, qTightNs.authorization,
+    { requestId, label, recipient }, qTightNs.observedAt, timing);
+  assert.equal(prepTightNs.claim.deadline, 1399n);
+  f.state.externalNamespaceValidUntil = 1600n;
+
   f.state.externalScopeEvidence = h('f');
   await assert.rejects(f.quote(), /source_mismatch.*scope proof/);
   f.state.externalScopeEvidence = authorization.evidenceHash;
@@ -356,7 +385,7 @@ test('V4 quote binds both proof ports, counters and preparation to one canonical
   await assert.rejects(f.quote(), /authority_stale/);
 });
 
-test('V4 quote fails closed for lapsed attestation, namespace epoch mismatch and late reorg', async t => {
+test('V4 quote fails closed for lapsed attestation, proof expiry during final recheck, epoch mismatch and late reorg', async t => {
   const f = await fixture(t);
   f.state.authorityValidUntil = f.state.now;
   await assert.rejects(f.quote(), /authority_stale/);
@@ -365,6 +394,7 @@ test('V4 quote fails closed for lapsed attestation, namespace epoch mismatch and
   await assert.rejects(f.quote(), /namespace_mismatch/);
   f.state.namespaceHash = baseAuthority.authorizationHash;
   const options = f.options();
+  // Scope proof expiring during proof.finish() refuses.
   f.state.externalScopeValidUntil = 1080n;
   await assert.rejects(quoteScopeClaim(options, { tld, label, authorization }, {
     ...f.proofs,
@@ -373,7 +403,30 @@ test('V4 quote fails closed for lapsed attestation, namespace epoch mismatch and
       return { ...proof, finish: async () => { f.state.now = 1080n; } };
     },
   }), /authority_stale/);
+  f.state.now = 1005n;
   f.state.externalScopeValidUntil = 1550n;
+
+  // Namespace proof expiring during final v.finish() (after proof.finish & ns.finish) refuses!
+  f.state.externalNamespaceValidUntil = 1060n;
+  let nsFinished = false;
+  await assert.rejects(quoteScopeClaim(options, { tld, label, authorization }, {
+    ...f.proofs,
+    async verifyNamespace(context) {
+      const proof = await f.proofs.verifyNamespace(context);
+      return {
+        ...proof,
+        finish: async () => {
+          nsFinished = true;
+          // Trigger clock advance past namespace proof expiry during v.finish()'s safe-block recheck.
+          f.state.advanceClockOnSafeRecheck = 55n;
+        },
+      };
+    },
+  }), /authority_stale/);
+  assert.equal(nsFinished, true);
+  f.state.now = 1005n;
+  f.state.externalNamespaceValidUntil = 1600n;
+
   await assert.rejects(quoteScopeClaim(options, { tld, label, authorization }, {
     ...f.proofs,
     async verifyScope(context) {
@@ -381,6 +434,17 @@ test('V4 quote fails closed for lapsed attestation, namespace epoch mismatch and
       return { ...proof, finish: async () => { f.state.safeHashRecheck = h('f'); } };
     },
   }), /source_unconfirmed/);
+});
+
+test('V4 subpath package exports expose resolver and SDK V4 entrypoints cleanly', async () => {
+  const resolverV4 = await import('@pirate-registry/resolver/v4');
+  const sdkV4 = await import('@pirate-registry/sdk/v4');
+  assert.equal(typeof resolverV4.verifySharedSourceV4, 'function');
+  assert.equal(typeof resolverV4.quoteScopeClaim, 'function');
+  assert.equal(typeof resolverV4.resolveSharedNameV4, 'function');
+  assert.equal(resolverV4.sharedRegistryV4Build.abiSha256, sharedRegistryV4Build.abiSha256);
+  assert.equal(typeof sdkV4.prepareSharedClaimV4, 'function');
+  assert.equal(typeof sdkV4.reconcileSharedClaimV4, 'function');
 });
 
 test('V4 resolution succeeds across lapsed attestation and disabled issuance while refusing stale external proof or changed delegation', async t => {
