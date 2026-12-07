@@ -1,11 +1,13 @@
 # Shared registry V4: launch specification
 
-Normative source specification 4.1.0, 2026-12-07. Replaces 4.0.2 in place. All
-V3 source (`src/SharedNameRegistryV3.sol`), V3 generated ABI, V2 `SLDRegistry`
-source, deployments and holder records remain unchanged. V4 is a distinct
+Normative source specification 4.1.1, 2026-12-07. Incorporates reviewer `t29`'s
+decisions on `31fe47a` and replaces 4.0.2 in place. All V3 source
+(`src/SharedNameRegistryV3.sol`), V3 generated ABI, V3 resolver
+(`packages/resolver/src/shared-resolve.ts`), V2 `SLDRegistry` source,
+deployments and holder records remain frozen and unchanged. V4 is a distinct
 immutable, non-proxy deployment and EIP-712 domain (`PirateSharedNames`,
 version `4`), not a proxy upgrade or a V3 fallback. No public deployment, live
-Handshake update, migration or funded transaction is authorized by this
+Handshake update, live migration or funded transaction is authorized by this
 specification.
 
 ## Product decision and launch posture
@@ -26,7 +28,7 @@ any community. Because name uniqueness is keyed by `(namespaceId, label)` and
 recipients are not tied to `communityId`, one platform scope serves all
 communities under `.pirate`.
 
-## Deployment scope, chains and size ceiling
+## Deployment scope, chains and size ceilings
 
 One immutable source deploys to local chains, MegaETH testnet and MegaETH
 mainnet. The constructor accepts `block.chainid` values `4326` (MegaETH
@@ -37,15 +39,21 @@ on every other chain.
 Per the workspace_owner's MegaETH-only ruling of 2026-11-04, this repository's
 V4 contract size gate replaces Ethereum's 24,576-byte EIP-170 ceiling with
 MegaETH's published contract limits
-(`https://docs.megaeth.com/spec/megaevm/contract-limits`): 524,288 bytes
-(512 KiB) maximum deployed runtime bytecode and 548,864 bytes (536 KiB)
-maximum initcode. V4 runtime intentionally exceeds 24,576 bytes to avoid
-artificial feature cuts or a second deployment; every qualification report
-states exact V4 runtime and initcode sizes against the MegaETH ceiling and
-notes plainly that V4 exceeds Ethereum's 24,576-byte ceiling. Local test
-chains and CI start with `--code-size-limit 524288` (and matching Foundry
-config), and the first authorized testnet rehearsal must deploy the real
-compiled bytecode.
+(`https://docs.megaeth.com/spec/megaevm/contract-limits`), checked
+independently:
+
+* Maximum deployed runtime bytecode: 524,288 bytes (512 KiB).
+* Maximum complete deployment initcode (creation bytecode plus encoded
+  constructor arguments): 548,864 bytes (536 KiB).
+
+Every qualification report measures and reports both the actual deployed
+runtime size and the complete deployment initcode size (including constructor
+arguments) independently against MegaETH's limits, and reports the exact
+measured comparison against Ethereum's 24,576-byte ceiling regardless of which
+side of 24,576 bytes the compiled artifact lands on. Local test chains and CI
+start with `--code-size-limit 524288` (and matching Foundry configuration),
+and the first authorized testnet rehearsal must deploy the real compiled
+bytecode.
 
 Compiler settings remain pinned to `solc 0.8.30`, `evm_version = "cancun"`,
 `optimizer = true`, `optimizer_runs = 200`, `via_ir = false`,
@@ -60,7 +68,7 @@ Four distinct roles exist; no role may escalate into another.
 
 1. Pirate `admin` (two-step handover via `transferAdmin` and `acceptAdmin`):
    admits namespaces (`registerNamespace`), attests and switches namespace
-   authority (`attestNamespace`, `setNamespaceIssuance`,
+   authority (`attestNamespace`, `rebindNamespace`, `setNamespaceIssuance`,
    `setMaxAuthorityLifetime`), assigns or clears namespace operators
    (`setNamespaceOperator`), lowers `pirateFeeBps` (`setPirateFeeBps`),
    configures free-claim policy (`configurePolicy`), authorizes and revokes
@@ -70,26 +78,28 @@ Four distinct roles exist; no role may escalate into another.
    may call `refreshNamespace` and nothing else. It cannot activate an
    unattested namespace, re-enable a namespace whose `issuanceEnabled` is
    `false`, bypass `migrationRequired`, change `authorizationHash`, advance
-   `revision`, touch scopes, change operators, change prices, move funds or
-   alter governance.
+   `revision`, revive a revoked scope, change operators, change prices, move
+   funds or alter governance.
 3. Namespace `operator` (one address per namespace, set at `registerNamespace`
    or via `setNamespaceOperator`, automatically cleared to `address(0)` when
-   the namespace's `authorizationHash` changes): may call `setLengthPrices`,
-   `setPrice`, `setPremiumPrices`, `clearPremiumPrices`, `setReservations`,
-   `setSalesEnabled` and `setNamespacePayee` for its own namespace only. Even
-   Pirate `admin` must hold the namespace's `operator` slot to call these
-   functions (for `.pirate`, Pirate sets itself as operator). A namespace
-   operator cannot act on another namespace, touch any existing holder, alter
-   free-claim budgets or scopes, or call governance functions.
-4. Scope `submitter` and `grantSigner` (per-scope, must be nonzero and
-   distinct): `grantSigner` signs `FreeClaim` EIP-712 grants for that scope and
-   `submitter` broadcasts `claimFreeName`. Putting `grantSigner` on `Scope`
-   rather than `Policy` lets a community that later offers free names under its
-   own TLD sign its own grants within its admitted scope budget without
-   depending on a Pirate signing service. (Pending `t29` confirmation; if
-   `t29` prefers namespace-level `grantSigner`, it stays on `Policy`.)
+   an existing `authorizationHash` changes in `rebindNamespace`): may call
+   `setLengthPrices`, `setPrice`, `setPremiumPrices`, `clearPremiumPrices`,
+   `setReservations`, `setSalesEnabled` and `setNamespacePayee` for its own
+   namespace only. Even Pirate `admin` must hold the namespace's `operator`
+   slot to call these functions (for `.pirate`, Pirate sets itself as
+   operator). A namespace operator cannot act on another namespace, touch any
+   existing holder, alter free-claim budgets or scopes, or call governance
+   functions.
+4. Scope `submitter` and `grantSigner` (per-scope on `Scope`, both nonzero and
+   strictly distinct): `grantSigner` signs `FreeClaim` EIP-712 grants for that
+   scope and `submitter` broadcasts `claimFreeName`. Putting `grantSigner` on
+   `Scope` rather than `Policy` lets a community that later offers free names
+   under its own TLD sign its own grants within its admitted scope budget
+   without depending on a Pirate signing service. Rotating either `submitter`
+   or `grantSigner` via `authorizeScope` increments `s.revision`, invalidating
+   all pending grants while preserving consumed receipts and lifetime counters.
 
-## Namespace admission, authority epoch and lapse recovery
+## Namespace admission, authority epoch, rebinding and lapse recovery
 
 `registerNamespace(string tld, bool migrationRequired, address operator_, address payee_, uint16 pirateFeeBps_, uint64 maxAuthorityLifetime_)`
 registers a canonical TLD once, requiring `payee_ != address(0)`,
@@ -97,11 +107,11 @@ registers a canonical TLD once, requiring `payee_ != address(0)`,
 `0 < maxAuthorityLifetime_ <= MAX_AUTHORITY_LIFETIME` (`30 days`). It
 initializes `salesEnabled = false`, `opened = false` and `_lengthPrices` to
 `[NOT_FOR_SALE]` (`type(uint256).max`), so every label length starts closed to
-paid sales.
+paid sales while remaining eligible for sponsored free claims once opened.
 
 `Authority` records `tld`, `authorizationHash`, `evidenceHash`, `observedAt`,
 `validUntil`, `maxAuthorityLifetime`, `revision`, `freshnessVersion`,
-`migrationRequired`, `issuanceEnabled` and `opened`.
+`migrationRequired`, `issuanceEnabled`, `opened` and `migrationManifestHash`.
 
 `MAX_AUTHORITY_LIFETIME` is raised from 1 day to 30 days. Pirate selects each
 namespace's `maxAuthorityLifetime` up to 30 days at admission and may adjust
@@ -110,53 +120,99 @@ attestations and refreshes. Observation windows must satisfy
 `observedAt <= block.timestamp`, `validUntil > block.timestamp`,
 `validUntil > observedAt` and `validUntil - observedAt <= maxAuthorityLifetime`.
 
-`attestNamespace(namespaceId, authorizationHash, evidenceHash, observedAt, validUntil, issuanceEnabled)`
-is admin-only and enforces `authorizationHash != 0`, `evidenceHash != 0`,
-`observedAt >= a.observedAt`, the namespace observation window and
-`!(issuanceEnabled && a.migrationRequired)`.
+`attestNamespace(bytes32 namespaceId, bytes32 authorizationHash, bytes32 evidenceHash, uint64 observedAt, uint64 validUntil, bool issuanceEnabled, bytes32 migrationManifestHash)`
+is admin-only and handles initial attestation, same-hash re-attestation (such
+as lapse recovery or issuance toggles), and explicit pre-opening migration
+completion:
 
-Semantic revision (`a.revision`) rules:
+* Requires `authorizationHash != 0`, `evidenceHash != 0`,
+  `observedAt >= a.observedAt`, and a valid observation window within
+  `a.maxAuthorityLifetime`.
+* Refuses changing an already-set `a.authorizationHash`: if
+  `a.authorizationHash != bytes32(0) && authorizationHash != a.authorizationHash`,
+  `attestNamespace` reverts `InvalidConfiguration()`. Changing an existing
+  authority hash must go through `rebindNamespace` so the future-renewal payee
+  is explicitly selected or reaffirmed.
+* Migration completion in the opening transition:
+  * If `a.migrationRequired == false`, `migrationManifestHash` must be
+    `bytes32(0)` (else `InvalidConfiguration()`).
+  * If `a.migrationRequired == true` and `migrationManifestHash == bytes32(0)`:
+    `issuanceEnabled` must be `false` (else `MigrationRequired()`). This allows
+    recording a closed pre-opening attestation while migration remains open.
+  * If `a.migrationRequired == true` and `migrationManifestHash != bytes32(0)`:
+    requires `!a.opened` and `issuanceEnabled == true` (else
+    `InvalidConfiguration()` / `NamespaceAlreadyOpened()`). The hash binds the
+    opening transition to the reconciled migration inventory digest defined in
+    `docs/SHARED-NAMES-MIGRATION-V1.md`. On success, the contract clears
+    `a.migrationRequired = false`, records `a.migrationManifestHash`, enables
+    issuance, permanently latches `a.opened = true`, advances `a.revision++`
+    and `a.freshnessVersion++`, and emits `MigrationCompleted(namespaceId, migrationManifestHash)`
+    alongside `AuthorityAttested`.
+* Semantic revision (`a.revision`) rules:
+  * First attestation (`a.revision == 0`), migration completion, or a change in
+    `issuanceEnabled` increments `a.revision++`.
+  * Repeating the exact same `authorizationHash` and the exact same
+    `issuanceEnabled` (for example after a lapse on a still-authorized mandate)
+    preserves `a.revision` unchanged and increments only `a.freshnessVersion++`,
+    so admitted scopes survive.
+* First enable (`issuanceEnabled == true` when `!a.opened`) permanently latches
+  `a.opened = true`.
 
-* First attestation (`a.revision == 0`), a changed `authorizationHash`, or a
-  changed `issuanceEnabled` increments `a.revision++`.
-* Re-attesting the exact same `authorizationHash` with the same
-  `issuanceEnabled` (for example after a lapse) keeps `a.revision` unchanged
-  and increments only `a.freshnessVersion++`, so admitted scopes survive.
-* When an existing nonzero `a.authorizationHash` changes to a different hash
-  (TLD ownership or delegation epoch change), the contract automatically clears
-  `operator = address(0)` and `salesEnabled = false` (advancing
-  `policy.revision` if `salesEnabled` was `true`) so the previous TLD owner's
-  operator loses control immediately and sales stay closed until the new
-  epoch's operator is appointed and re-enables them.
-* Setting `issuanceEnabled = true` for the first time (in `attestNamespace` or
-  `setNamespaceIssuance`) permanently sets the one-way latch `a.opened = true`.
+`rebindNamespace(bytes32 namespaceId, bytes32 authorizationHash, bytes32 evidenceHash, uint64 observedAt, uint64 validUntil, bool issuanceEnabled, address newPayee)`
+is admin-only and is the sole path to transition an already-attested namespace
+to a different `authorizationHash` (TLD ownership or delegation epoch change):
 
-`refreshNamespace(namespaceId, authorizationHash, evidenceHash, observedAt, validUntil, expectedRevision, expectedFreshnessVersion)`
+* Requires `a.authorizationHash != bytes32(0)`,
+  `authorizationHash != bytes32(0)`, `authorizationHash != a.authorizationHash`,
+  `evidenceHash != bytes32(0)`, `observedAt >= a.observedAt`, valid
+  observation window, `!a.migrationRequired` when `issuanceEnabled == true`,
+  and an explicitly specified `newPayee != address(0) && newPayee != address(this)`
+  (either a newly selected payee or an explicit reaffirmation of the prior
+  payee) to receive future renewal proceeds under the new authority epoch.
+* Automatically clears `ns.operator = address(0)` and disables
+  `ns.salesEnabled = false` (advancing `policy.revision++` if `salesEnabled`
+  was `true`), sets `ns.payee = newPayee`, leaves all already-earned
+  `_owed[priorPayee]` balances untouched, increments both `a.revision++` and
+  `a.freshnessVersion++`, and latches `a.opened = true` if `issuanceEnabled`
+  becomes `true` for the first time.
+* Because `a.revision` and `a.authorizationHash` both change, every scope from
+  the prior epoch is immediately unusable until explicitly re-admitted.
+
+`refreshNamespace(bytes32 namespaceId, bytes32 authorizationHash, bytes32 evidenceHash, uint64 observedAt, uint64 validUntil, uint64 expectedRevision, uint64 expectedFreshnessVersion)`
 is callable by `admin` or `refresher`. It requires CAS match on both
 `expectedRevision` and `expectedFreshnessVersion`, `!a.migrationRequired`,
 `a.authorizationHash != 0`, `a.issuanceEnabled == true`,
 `authorizationHash == a.authorizationHash`, `evidenceHash != 0`,
 `observedAt > a.observedAt`, `validUntil >= a.validUntil` and a valid
-observation window within `a.maxAuthorityLifetime`. Unlike 4.0.2,
-`refreshNamespace` does not revert when `block.timestamp >= a.validUntil`: if
-a scheduled refresh is missed and the attestation lapses while
-`issuanceEnabled` remains `true`, the `refresher` key reopens issuance for the
-same `authorizationHash` without advancing `a.revision` and without needing
-the admin key or scope re-admission. It increments only `a.freshnessVersion`.
+observation window within `a.maxAuthorityLifetime`.
 
-`setNamespaceIssuance(namespaceId, enabled)` remains admin-only, requires
-unexpired non-migrating authority when enabling, sets `a.opened = true` on
-first enable, and always increments `a.revision++`.
+If a scheduled refresh is missed and `block.timestamp >= a.validUntil` while
+`a.issuanceEnabled == true` and `a.authorizationHash` is unchanged,
+`refreshNamespace` succeeds on fresh evidence of the same still-authorized
+mandate, reopening issuance without advancing `a.revision` and without needing
+the admin key or scope re-admission. An explicit disable
+(`a.issuanceEnabled == false`), changed authority (`authorizationHash`
+mismatch), `migrationRequired == true`, or a revoked scope (`s.enabled == false`)
+all survive `refreshNamespace` and can never be overridden by `refresher`.
 
-## Community scopes (without separate scope expiry)
+`setNamespaceIssuance(bytes32 namespaceId, bool enabled)` is admin-only. When
+`enabled == true`, it requires `!a.migrationRequired`,
+`a.authorizationHash != bytes32(0)` and `block.timestamp < a.validUntil`, and
+permanently latches `a.opened = true`. Repeating the current `issuanceEnabled`
+setting (`enabled == a.issuanceEnabled`) preserves `a.revision` unchanged; an
+actual switch (`enabled != a.issuanceEnabled`) increments `a.revision++` and
+emits `AuthorityAttested`.
 
-Separate scope `observedAt`, `validUntil` and `refreshScope` are dropped
-(pending `t29` confirmation). A scope is current while `s.enabled`,
-`s.authorizationHash != 0`, `s.namespaceAuthorizationHash == a.authorizationHash`
-and `s.namespaceAuthorizationRevision == a.revision`. Issuance is already
-time-bounded by `a.validUntil` and by each grant's `deadline <= a.validUntil`
-within `MAX_GRANT_LIFETIME` (15 minutes), and Pirate can revoke any scope
-immediately with `revokeScope`.
+## Community scopes (without rolling scope expiry)
+
+Separate rolling scope expiry (`observedAt`, `validUntil` on `Scope`) and
+`refreshScope` / `ScopeRefreshed` are removed. A scope is current if and only
+if `s.enabled`, `s.authorizationHash != bytes32(0)`,
+`s.namespaceAuthorizationHash == a.authorizationHash` and
+`s.namespaceAuthorizationRevision == a.revision`. Issuance remains bounded by
+namespace authority `a.validUntil`, per-grant deadlines
+(`deadline <= a.validUntil`, `deadline - issuedAt <= MAX_GRANT_LIFETIME`),
+lifetime claim counters and explicit scope revocation.
 
 `ScopeAuthorization` retains its seven EIP-712 fields and
 `scopeAuthorizationHash(authorization)` computation unchanged.
@@ -169,53 +225,84 @@ immediately with `revokeScope`.
   `totalClaimLimit >= s.totalClaims` and CAS `s.revision == expectedRevision`.
   It enables the scope and increments `s.revision++`.
 * `revokeScope(bytes32 namespaceId, bytes32 communityId, uint64 expectedRevision)`
-  disables an enabled scope and increments `s.revision++`, retaining counters
-  and commitment for audit.
+  is admin-only, checks CAS `s.revision == expectedRevision` and `s.enabled`,
+  disables the scope and increments `s.revision++`, retaining commitment and
+  lifetime counters for audit.
 
-Lifetime counters `p.totalClaims` and `s.totalClaims` never reset or refill.
+External mandate responsibility: Pirate `admin`, acting on verified Directory,
+installation and controller evidence, is the sole authority responsible for
+calling `revokeScope` or rebinding via `authorizeScope` whenever a community's
+controller, installation or binding changes. If an external community mandate
+has an independent end date earlier than `a.validUntil`, Pirate's verifier and
+admin must enforce that mandate end date off chain by halting grant issuance
+and calling `revokeScope` at or before the mandate end date.
+
+Lifetime counters `p.totalClaims` and `s.totalClaims` and permanent receipts
+`_receipts[communityId][requestId]` never reset or refill.
 
 ## Paid registration and per-namespace sale policy
 
-Sale policy ports `src/SLDRegistry.sol` per namespace. Every configured price
-must be either `NOT_FOR_SALE` (`type(uint256).max`) or `<= type(uint128).max`
-so multi-year multiplication (`<= 5` years) and basis-point splits never
-overflow.
+Sale policy ports `src/SLDRegistry.sol` per namespace with one consistent rule
+set shared between readback views (`quote`, `quotePaid`, `priceOf`,
+`premiumPriceOf`, `reservedFor`) and issuance paths (`register`,
+`claimFreeName`).
+
+Price domain:
+
+* Length tiers (`_lengthPrices[namespaceId]`): 1 to `MAX_LENGTH_TIERS` (10)
+  entries. Each entry is either `NOT_FOR_SALE` (`type(uint256).max`, meaning
+  that length tier is closed to public paid sale without blocking sponsored
+  free claims) or a strictly positive finite price `1 <= price <= type(uint128).max`.
+  Finite entries must be non-increasing with label length (`p <= lastFinite`),
+  while `NOT_FOR_SALE` may appear at any index (allowing both short lengths
+  like 1..3 and long free-only lengths like 8+ to be closed to public sale
+  while middle lengths like 4..7 are priced).
+* Per-label premiums (`_premiumSet[key]`, `_premiumPrice[key]`): override the
+  length tier for one canonical label. Three distinct meanings:
+  * `1 <= price <= type(uint128).max`: positive annual price for paid
+    `register`, and ineligible for free `claimFreeName` (`NotFree()`).
+  * `NOT_FOR_SALE` (`type(uint256).max`): explicit label block. Refused by
+    both paid `register` (`NotForSale()`) and free `claimFreeName`
+    (`NotFree()`). This distinguishes an explicit per-label block from the
+    default closed length tier (`NOT_FOR_SALE` with `_premiumSet[key] == false`),
+    which keeps sponsored 8+ free claims eligible.
+  * `0`: overrides a positive length tier to zero so the label is eligible for
+    a scoped free grant (`claimFreeName`), while remaining ineligible for
+    permissionless public `register` (which requires a strictly positive price).
 
 Operator policy setters (all `onlyOperator(namespaceId)`):
 
-* `setLengthPrices(namespaceId, uint256[] prices)`: 1 to `MAX_LENGTH_TIERS`
-  (10) entries, non-increasing (`prices[i] <= prices[i - 1]`). Entry `i`
-  prices labels of length `i + 1` and the last entry prices every longer
-  label. Advances `p.revision++` once.
+* `setLengthPrices(namespaceId, uint256[] prices)`: validates 1..10 entries
+  and the price domain above. Advances `p.revision++` once.
 * `setPrice(namespaceId, uint256 annualPrice)`: one-tier shorthand for
-  `setLengthPrices`.
+  `setLengthPrices`. Advances `p.revision++` once.
 * `setPremiumPrices(namespaceId, string[] labels, uint256[] prices)`:
-  non-empty equal-length batch of canonical labels and prices (`0` is a valid
-  price; `NOT_FOR_SALE` closes the label). Advances `p.revision++` once for
-  the entire batch.
-* `clearPremiumPrices(namespaceId, string[] labels)`: non-empty batch that
-  clears per-label overrides so labels fall back to the length table. Advances
-  `p.revision++` once.
+  non-empty equal-length atomic batch of canonical labels and prices
+  (`price == NOT_FOR_SALE || price <= type(uint128).max`). Advances
+  `p.revision++` once for the entire batch.
+* `clearPremiumPrices(namespaceId, string[] labels)`: non-empty atomic batch
+  that clears per-label overrides so labels fall back to the length table.
+  Advances `p.revision++` once for the entire batch.
 * `setReservations(namespaceId, string[] labels, address[] claimants)`:
-  non-empty equal-length batch of canonical labels and claimants (`address(0)`
-  clears a reservation). Advances `p.revision++` once. A reservation binds the
-  next registration or claim's `recipient` only; it never affects an existing
-  Active or Grace token.
-* `setSalesEnabled(namespaceId, bool enabled)`: enables or disables paid
-  registrations for the namespace. Advances `p.revision++` once.
+  non-empty equal-length atomic batch of canonical labels and claimants
+  (`address(0)` clears a reservation). Advances `p.revision++` once for the
+  entire batch. A reservation binds the next registration or claim's
+  `recipient` only; it never affects an existing Active or Grace token.
+* `setSalesEnabled(namespaceId, bool enabled)`: switches public paid
+  registration on or off. Advances `p.revision++` once.
 * `setNamespacePayee(namespaceId, address newPayee)`: sets the namespace payee
   (`!= address(0)`, `!= address(this)`) for future sales and renewals only.
 
-The legacy single-label `setNamePolicy` setter is replaced by the batch
-setters above so bulk reservation and premium updates advance `p.revision`
-once instead of once per label.
+The legacy single-label `setNamePolicy` setter is removed in favor of the
+three atomic batch setters above.
 
-Paid registration:
+Public paid registration:
 
 `register(bytes32 namespaceId, string calldata label, uint8 years_, address recipient, uint256 maxCost, uint256 deadline) external nonReentrant returns (uint256 tokenId)`
 
 Any buyer calls `register` directly without a grant signer, submitter or
-community backend. Requirements:
+community backend. Zero-price issuance is never performed through `register`;
+it goes exclusively through the scoped grant `claimFreeName`. Requirements:
 
 1. `block.timestamp <= deadline` (`DeadlinePassed()`).
 2. `1 <= years_ <= MAX_PURCHASE_YEARS` (5) (`InvalidYears()`).
@@ -224,23 +311,34 @@ community backend. Requirements:
    `a.issuanceEnabled && block.timestamp < a.validUntil`
    (`AuthorityUnavailable()`), and `salesEnabled == true` (`SalesDisabled()`).
 5. Canonical label via `nameKeyFor(namespaceId, label)`. Paid registration is
-   governed by canonical label syntax (1 to 63 bytes) and the namespace's
-   price tiers and premiums; `minFreeLabelLength` does not apply.
+   governed by canonical label syntax (1 to 63 bytes) and price tiers /
+   premiums; `minFreeLabelLength` does not apply.
 6. Label is unregistered (`previous == 0`) or its previous generation is
    `Status.Released` (`Unavailable()`), and `previous < type(uint64).max`.
 7. If reserved (`reservedFor != address(0)`), `recipient == reservedFor`
    (`Reserved(reservedFor)`). The payer (`msg.sender`) may be anyone.
-8. Annual price `price = _annualPriceFor(namespaceId, key, len)` (per-label
-   premium if set, else length tier) is not `NOT_FOR_SALE` (`NotForSale()`).
+8. Annual price `price = _annualPriceFor(namespaceId, key, len)` satisfies
+   `price > 0 && price != NOT_FOR_SALE` (`NotForSale()`).
 9. `cost = price * years_` satisfies `cost <= maxCost`
    (`CostAboveMax(cost, maxCost)`).
 
-Before any external token transfer or ERC-721 receiver callback, `register`
+Before external token transfer or ERC-721 receiver callbacks, `register`
 writes the new generation state (`expiry = block.timestamp + years_ * YEAR`,
 `annualRenewalPrice = price`), credits the namespace revenue split, burns any
 `Released` previous generation, and emits `NameRegistered`. It then pulls
-`cost` via `SafeERC20.safeTransferFrom` if `cost != 0` and calls
-`_safeMint(recipient, tokenId)`.
+`cost` via `SafeERC20.safeTransferFrom` and calls `_safeMint(recipient, tokenId)`.
+
+Storefront readback interface:
+
+* `quotePaid(bytes32 namespaceId, string calldata label, uint8 years_) external view returns (PaidQuote memory)`
+  returns `generation`, `status`, `reservedFor`, `paymentToken`, `annualPrice`,
+  `totalCost`, `pirateFeeBps`, `payee`, `authorityValidUntil` and
+  `purchasable` computed from the exact same availability, authority, sales
+  switch and positive-price rules as `register`.
+* `saleConfig(namespaceId)`, `lengthPrices(namespaceId)`,
+  `priceOf(namespaceId, label)`, `premiumPriceOf(namespaceId, label)`,
+  `reservedFor(namespaceId, label)` and `available(namespaceId, label)` expose
+  all per-namespace sale parameters directly.
 
 ## Per-namespace revenue split and pull withdrawals
 
@@ -249,29 +347,27 @@ Proceeds of every paid `register` and `renew` are attributed to the token's
 
 * `pirateShare = (cost * ns.pirateFeeBps) / 10_000` (rounds down in favor of
   the namespace payee).
-* `payeeShare = cost - pirateShare`, so `pirateShare + payeeShare == cost`
-  with no dust loss.
+* `payeeShare = cost - pirateShare`, so `pirateShare + payeeShare == cost`.
 
 `pirateFeeBps` is set at `registerNamespace` and can only decrease afterward
 via `setPirateFeeBps(namespaceId, newFeeBps)` (`newFeeBps < current`).
 
 Accounting credits `payeeShare` directly to `_owed[ns.payee]` (and adds to
 `_totalPayeeOwed`) at the time of sale or renewal, rather than crediting a
-mutable namespace bucket. Consequently, a later `setNamespacePayee` call or a
-later TLD ownership change can never redirect money already earned by a prior
-payee. `pirateShare` is credited to `_pirateOwed`.
+mutable namespace bucket. A later `setNamespacePayee` call or a later
+`rebindNamespace` authority transition can never redirect money already earned
+by a prior payee. `pirateShare` is credited to `_pirateOwed`.
 
-Withdrawals are pull-based so a blocked or blacklisted recipient never blocks
-purchases, renewals, or other namespaces' withdrawals:
+Withdrawals are pull-based and permissionless so a blocked or blacklisted
+recipient never blocks purchases, renewals or unrelated payees' withdrawals:
 
 * `withdraw(address payee) external nonReentrant returns (uint256 amount)`:
   callable by anyone; zeroes `_owed[payee]`, subtracts `amount` from
   `_totalPayeeOwed`, emits `Withdrawn(payee, amount)` and transfers `amount`
-  to `payee`.
-* `withdrawTo(address destination) external nonReentrant returns (uint256 amount)`:
-  callable only by `msg.sender` to rescue its own `_owed[msg.sender]` to a
-  nonzero non-self `destination` if `msg.sender` itself is token-blacklisted
-  (pending `t29` confirmation).
+  to `payee`. If the token transfer reverts (for example because `payee` is
+  blacklisted), the transaction reverts atomically, `_owed[payee]` and
+  `_totalPayeeOwed` remain intact, and unrelated payees and Pirate can still
+  withdraw freely. No redirect or `withdrawTo` override exists.
 * `sweep() external nonReentrant`: callable by anyone; transfers
   `_pirateOwed` plus any unattributed surplus
   (`balanceOf(address(this)) - _totalPayeeOwed - _pirateOwed`) to current
@@ -284,17 +380,20 @@ sets the per-namespace free-claim renewal price (`<= type(uint128).max`),
 lifetime claim limit (`>= totalClaims`) and minimum free label length
 (`1 <= minFreeLabelLength <= 63`; `8` for `.pirate`).
 
-Effective initial price for the free path:
+Effective free-claim price (`_freeInitialPrice(namespaceId, key, len)`), used
+identically in `quote` and `claimFreeName`:
 
-* If a per-label premium is set on `nameKey`, that premium price applies
-  (`0` allows free claim; any nonzero price or `NOT_FOR_SALE` reverts
-  `NotFree()`).
-* Otherwise, if `salesEnabled == true` and the label's length tier has a live
-  nonzero finite price (`tier != 0 && tier != NOT_FOR_SALE`), `claimFreeName`
-  reverts `NotFree()`.
-* Otherwise (including when `salesEnabled == false` or the length tier is
-  `NOT_FOR_SALE`, which is `.pirate`'s launch configuration), the free initial
-  price is `0`.
+* If `_premiumSet[key]` is `true`: returns `_premiumPrice[key]`. A value of
+  `0` is free-eligible; any positive price or `NOT_FOR_SALE` (explicit label
+  block) is nonzero and causes `claimFreeName` to revert `NotFree()`.
+* Otherwise (`_premiumSet[key]` is `false`): looks up the length tier
+  `tier = _lengthTierPrice(namespaceId, len)`.
+  * If `tier == NOT_FOR_SALE` (the default closed sale tier, including
+    `.pirate` at launch), returns `0` (free-eligible).
+  * If `tier` is a configured positive length price (`tier > 0 && tier != NOT_FOR_SALE`),
+    returns `tier` even while `salesEnabled == false`, so a configured
+    positive length price remains ineligible for free claims (`NotFree()`)
+    while public sales are paused.
 
 `claimFreeName(FreeClaim calldata claim, bytes calldata grantSignature) external nonReentrant returns (uint256 tokenId)`
 drops `recipientSignature`, `ACCEPTANCE_TYPEHASH` and
@@ -306,7 +405,8 @@ drops `recipientSignature`, `ACCEPTANCE_TYPEHASH` and
    scope (`_scopeCurrent(s, a)`).
 3. Configured policy, `msg.sender == s.submitter` and
    `msg.sender != s.grantSigner`.
-4. Exact revisions and `scopeAuthorizationHash`.
+4. Exact revisions (`authorityRevision`, `policyRevision`, `scopeRevision`)
+   and `scopeAuthorizationHash`.
 5. Nonzero `requestId`, `communityId`, `recipient`; `years_ == 1`;
    `maxCost == 0`; `bytes(label).length >= p.minFreeLabelLength`.
 6. `issuedAt <= block.timestamp <= deadline`,
@@ -314,9 +414,11 @@ drops `recipientSignature`, `ACCEPTANCE_TYPEHASH` and
    `deadline <= a.validUntil`.
 7. Canonical label validation before signature verification.
 8. `SignatureChecker.isValidSignatureNow(s.grantSigner, requestHash(claim), grantSignature)`.
-9. Availability (`previous == 0` or `Released`), effective free initial price
-   `== 0`, reservation match (`reservedFor == address(0) || reservedFor == recipient`),
-   and namespace/scope lifetime caps.
+9. Availability (`previous == 0` or `Released`),
+   `_freeInitialPrice(c.namespaceId, key, bytes(c.label).length) == 0`
+   (`NotFree()`), reservation match
+   (`reservedFor == address(0) || reservedFor == recipient`), and
+   namespace/scope lifetime caps.
 
 Security trade-off (explicit): dropping the recipient wallet signature removes
 browser wallet signature popups (workspace_owner ruling, 2026-12-02) and
@@ -325,14 +427,17 @@ The issuing service authenticates the member's signed-in wallet off chain.
 What this gives up: if both a scope's `grantSigner` and `submitter` are
 compromised, the attacker can mint free names to recipient addresses that did
 not ask for them, bounded by the namespace and scope lifetime claim limits,
-canonical label length policy and reservations. Existing holders, records,
-renewals and other namespaces remain unaffected.
+canonical label length policy, positive price tiers, explicit blocks and
+reservations. Existing holders, records, renewals and other namespaces remain
+unaffected.
 
 ## Pre-opening holder import and one-way latch
 
-To recreate names issued at launch on MegaETH testnet when `.pirate` opens on
-MegaETH mainnet without a second contract source, `SharedNameRegistryV4` adds
-one import function behind a permanent per-namespace latch `a.opened`:
+To recreate names issued on MegaETH testnet when `.pirate` opens on MegaETH
+mainnet (or to complete an explicit migration bound to
+`docs/SHARED-NAMES-MIGRATION-V1.md`) without a second contract source,
+`SharedNameRegistryV4` adds one import function behind the permanent
+per-namespace latch `a.opened`:
 
 `importNames(bytes32 namespaceId, ImportedName[] calldata entries) external onlyAdmin nonReentrant`
 
@@ -342,20 +447,29 @@ and `ImportedRecord[] records` (`bytes32 key`, `bytes value`).
 Rules:
 
 1. Reverts `NamespaceAlreadyOpened()` once `a.opened == true`. The first call
-   to `attestNamespace(..., issuanceEnabled = true)` or
-   `setNamespaceIssuance(..., true)` sets `a.opened = true` permanently; no
-   function can ever clear it, even if issuance is later suspended or
+   that enables issuance (`attestNamespace`, `rebindNamespace` or
+   `setNamespaceIssuance` setting `issuanceEnabled = true`) sets
+   `a.opened = true` permanently. No function can ever clear `a.opened`, even
+   if issuance is later disabled via `setNamespaceIssuance(ns, false)` or
    authority lapses.
-2. Requires non-empty `entries`. For each entry: canonical label,
+2. Works on any registered, never-opened namespace whether `migrationRequired`
+   is `false` or `true`. For a namespace registered with
+   `migrationRequired = true`, the admin imports the complete reconciled
+   inventory via one or more `importNames` calls, then finalizes migration and
+   opens the namespace atomically in `attestNamespace` with a nonzero
+   `migrationManifestHash` matching the inventory digest in
+   `docs/SHARED-NAMES-MIGRATION-V1.md`.
+3. Requires non-empty `entries`. For each entry: canonical label,
    `_generations[key] == 0` (reverts `Unavailable()` on duplicate),
-   `holder != address(0)`, `expiry != 0`, `uint256(expiry) + GRACE > block.timestamp`
-   (Active or Grace), `expiry <= block.timestamp + MAX_REMAINING`,
+   `holder != address(0)`, `expiry != 0`,
+   `uint256(expiry) + GRACE > block.timestamp` (Active or Grace),
+   `expiry <= block.timestamp + MAX_REMAINING`,
    `annualRenewalPrice <= type(uint128).max`, and each record
    `value.length <= MAX_RECORD_BYTES`.
-3. Mints generation `1` at `tokenIdFor(key, 1)` using `_mint(holder, tokenId)`
+4. Mints generation `1` at `tokenIdFor(key, 1)` using `_mint(holder, tokenId)`
    (avoiding arbitrary ERC-721 receiver callbacks during admin import), stores
-   records at record version `0`, emits `RecordSet` for each record and
-   `NameImported`, and does not consume free-claim budgets.
+   records at initial record version `0`, emits `RecordSet` for each record
+   and `NameImported`, and does not consume free-claim budgets.
 
 ## Holder rights, renewals and record version on transfer
 
@@ -367,52 +481,47 @@ revocation and sale switches:
   cost into `_pirateOwed` and `_owed[ns.payee]`.
 * `setRecord` and `setRecordManager` require `Active` status. Writing empty
   bytes deletes the storage slot.
-* Transferring a token (`from != address(0) && to != address(0)`) requires
-  `Active` status, clears `_managers[tokenId]`, and increments a per-token
-  `_recordVersions[tokenId]++` (emitting `RecordsCleared(tokenId, newVersion)`),
-  so a transferred or sold name never continues answering with the previous
-  holder's records. Mint (`from == address(0)`, including `importNames`) keeps
-  version `0` so imported records remain readable. (Recommended #3, pending
-  `t29` confirmation.)
+* Transferring a token to a different holder
+  (`from != address(0) && to != address(0) && from != to`) requires `Active`
+  status, clears `_managers[tokenId]` (emitting `RecordManagerSet(tokenId, address(0))`)
+  and increments `_recordVersions[tokenId]++` (emitting
+  `RecordsCleared(tokenId, newVersion)`) inside `_update` strictly before
+  `super._update` and before any ERC-721 receiver callback (`onERC721Received`).
+  Consequently, a transferred or sold name never continues answering with the
+  seller's records or former record manager.
+* Self-transfer (`from != address(0) && from == to`) requires `Active` status
+  and preserves that holder's `_recordVersions[tokenId]` and records.
+* Mint (`from == address(0)`), including `importNames`, keeps record version
+  `0` so initial/imported records remain readable. Burn (`to == address(0)`)
+  clears `_managers[tokenId]`.
 
-## Resolver and SDK updates
+## Resolver, SDK and V4 artifact regeneration
 
-Resolution is separated from on-chain issuance attestation:
+V3 (`src/SharedNameRegistryV3.sol`, `packages/resolver/src/shared-resolve.ts`,
+`packages/resolver/src/shared-abi.ts` and V3 tests) remains frozen.
 
-* `packages/resolver/src/shared-v4-read.ts` (`resolveSharedNameV4`): stops
-  refusing a name when the on-chain attestation `authority.validUntil` has
-  lapsed or `authority.issuanceEnabled` is `false`. The resolver verifies the
-  pinned registry source, canonical safe block, `authority.tld == tld`,
-  `!authority.migrationRequired`, the live external Handshake delegation proof
-  (`proofs.verifyNamespace`), and the token's `Active` status, holder, expiry
-  and records. `usableUntil` is bounded by `min(token.expiry, proof.validUntil)`,
-  never by `authority.validUntil`.
-* `quoteScopeClaim` (issuance preflight) continues to require
-  `authority.issuanceEnabled`, unexpired `authority.validUntil > now`,
-  observation window `<= authority.maxAuthorityLifetime`, and current scope
-  matching the namespace epoch.
+V4 separates resolution from issuance preflight in
+`packages/resolver/src/shared-v4-read.ts`:
+
+* `resolveSharedNameV4` verifies the pinned V4 source, compiled ABI, initcode,
+  deployed runtime and deployment transaction (`verifySharedSourceV4`),
+  canonical safe-block consistency, `authority.tld === tld`,
+  `!authority.migrationRequired`, the live external Handshake delegation and
+  registry identity proof (`proofs.verifyNamespace`) through the final read,
+  and the token's `Active` status, holder, expiry and current-version records.
+  It does not refuse a name when the on-chain issuance attestation
+  `authority.validUntil` has lapsed or `authority.issuanceEnabled` is `false`.
+  It refuses on changed delegation or expired external proof, and bounds
+  returned DNS TTL by `min(token.expiry, proof.validUntil) - now`.
+* `quoteScopeClaim` (issuance preflight) enforces `authority.issuanceEnabled`,
+  unexpired `authority.validUntil > now`,
+  `authority.validUntil - authority.observedAt <= authority.maxAuthorityLifetime`,
+  current enabled scope matching the namespace epoch, and `proofs.verifyScope`.
 * `packages/resolver/src/shared-v4-source.ts` and
-  `packages/sdk/src/shared-names-v4.ts`: accept chain IDs `4326 | 6343 | 31337`,
-  drop `acceptanceTypedDataV4` and scope expiry checks, read `minFreeLabelLength`
-  from policy/quote and `grantSigner` from scope, and update `shared-v4-receipts.ts`
-  for 2-argument `claimFreeName(claim, grantSignature)` decoding.
-* Frozen V3 resolver (`packages/resolver/src/shared-resolve.ts`) and V3 tests
-  remain untouched unless `t29` requests updating V3 resolution too.
-
-## Items for `t29` confirmation before Solidity edits
-
-1. Confirm dropping separate scope expiry (`observedAt`, `validUntil`) and
-   `refreshScope`, relying on `a.validUntil` + grant deadlines + `revokeScope`.
-2. Confirm recommended item 1: moving `grantSigner` onto `Scope` instead of
-   `Policy`.
-3. Confirm recommended item 2: replacing single-label `setNamePolicy` with
-   batch `setPremiumPrices`, `clearPremiumPrices` and `setReservations`
-   (advancing `policy.revision` once per batch).
-4. Confirm recommended item 3: advancing `_recordVersions[tokenId]` on
-   ERC-721 transfer (`from != address(0) && to != address(0)`) to clear prior
-   holder records.
-5. Confirm `withdrawTo(destination)` self-rescue for a blacklisted payee
-   address and clearing `salesEnabled = false` alongside `operator = address(0)`
-   when `authorizationHash` changes.
-6. Confirm leaving V3 `packages/resolver/src/shared-resolve.ts` frozen while
-   fixing lapsed-attestation resolution in V4 `packages/resolver/src/shared-v4-read.ts`.
+  `packages/sdk/src/shared-names-v4.ts` accept chain IDs `4326 | 6343 | 31337`,
+  drop `acceptanceTypedDataV4` and rolling scope expiry checks, read
+  `minFreeLabelLength` from policy/quote and `grantSigner` from scope, and
+  regenerate V4 compiled ABI, source/initcode/runtime template SHA-256
+  fingerprints and compiler immutable offsets from the real `solc 0.8.30`
+  artifact. `packages/sdk/src/shared-v4-receipts.ts` decodes 2-argument
+  `claimFreeName(claim, grantSignature)`.
