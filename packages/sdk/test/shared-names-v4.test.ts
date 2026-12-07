@@ -1,12 +1,13 @@
-// Requires Root's actual V4 build. No fabricated or transcribed ABI fixture.
+// Uses the actual compiled V4 solc artifact. No fabricated ABI fixture.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { hashTypedData, isHex, keccak256, type Abi, type Hex } from 'viem';
-import { prepareSharedClaimV4, scopeAuthorizationTypedDataV4, claimTypedDataV4,
-  acceptanceTypedDataV4, type ScopeAuthorizationV4, type SharedV4SourceSelection,
-  type SharedV4QuoteSnapshot } from '../src/shared-names-v4.ts';
+import {
+  prepareSharedClaimV4, scopeAuthorizationTypedDataV4, claimTypedDataV4,
+  type ScopeAuthorizationV4, type SharedV4SourceSelection, type SharedV4QuoteSnapshot,
+} from '../src/shared-names-v4.ts';
 
 const artifact: { abi: Abi; deployedBytecode: { object: unknown } } = JSON.parse(readFileSync(
   new URL('../../../out/SharedNameRegistryV4.sol/SharedNameRegistryV4.json', import.meta.url), 'utf8'));
@@ -27,43 +28,53 @@ function fixture() {
   const source: SharedV4SourceSelection = {
     schema: 'pirate.shared-registry-v4-preparation/1', protocolVersion: 4, chainId: 31337,
     registry: '0x1111111111111111111111111111111111111111',
-    // Fixture selection only: no release commit/source manifest exists for this proposal.
     sourceCommit: '1'.repeat(40), sourceSha256: '2'.repeat(64),
     abiSha256: createHash('sha256').update(JSON.stringify(abi)).digest('hex'), runtimeCodeHash: keccak256(code),
   };
-  const authorization: ScopeAuthorizationV4 = { namespaceId: h('3'), communityId: h('4'),
+  const authorization: ScopeAuthorizationV4 = {
+    namespaceId: h('3'), communityId: h('4'),
     installationId: h('5'), controller: '0x2222222222222222222222222222222222222222',
-    namespaceAuthorizationHash: h('6'), namespaceAuthorizationRevision: 1n, evidenceHash: h('7') };
+    namespaceAuthorizationHash: h('6'), namespaceAuthorizationRevision: 1n, evidenceHash: h('7'),
+  };
   const authorizationHash = hashTypedData(scopeAuthorizationTypedDataV4(abi, source, authorization));
   const snapshot: SharedV4QuoteSnapshot = {
     chainId: 31337, registry: source.registry,
     block: { tag: 'safe', number: 10n, hash: h('8'), timestamp: 1000n },
-    authority: { authorizationHash: authorization.namespaceAuthorizationHash, evidenceHash: h('b'),
-      revision: 1n, freshnessVersion: 1n, observedAt: 900n, validUntil: 4000n,
-      issuanceEnabled: true, migrationRequired: false },
-    grantSigner: '0x3333333333333333333333333333333333333333',
-    scope: { submitter: '0x4444444444444444444444444444444444444444', totalClaimLimit: 10n,
-      totalClaims: 1n, revision: 1n, enabled: true, authorizationHash,
+    authority: {
+      authorizationHash: authorization.namespaceAuthorizationHash, evidenceHash: h('b'),
+      observedAt: 900n, validUntil: 4000n, maxAuthorityLifetime: 30n * 86400n,
+      revision: 1n, freshnessVersion: 1n, migrationRequired: false, issuanceEnabled: true,
+      opened: true, migrationManifestHash: h('0'),
+    },
+    scope: {
+      submitter: '0x4444444444444444444444444444444444444444',
+      grantSigner: '0x3333333333333333333333333333333333333333',
+      totalClaimLimit: 10n, totalClaims: 1n, revision: 1n, enabled: true, authorizationHash,
       namespaceAuthorizationHash: authorization.namespaceAuthorizationHash, namespaceAuthorizationRevision: 1n,
-      observedAt: 900n, validUntil: 1500n },
-    quote: { authorityRevision: 1n, policyRevision: 1n, scopeRevision: 1n, scopeAuthorizationHash: authorizationHash,
-      scopeValidUntil: 1500n, generation: 1n, status: 0,
-      reservedFor: '0x0000000000000000000000000000000000000000', initialPrice: 0n, issuanceEnabled: true,
-      namespaceClaimsRemaining: 99n, scopeClaimsRemaining: 9n,
-      renewalToken: '0x5555555555555555555555555555555555555555', annualRenewalPrice: 5n },
+    },
+    quote: {
+      authorityRevision: 1n, policyRevision: 1n, scopeRevision: 1n, generation: 1n, status: 0,
+      reservedFor: '0x0000000000000000000000000000000000000000', initialPrice: 0n, paidPrice: (1n << 256n) - 1n,
+      renewalToken: '0x5555555555555555555555555555555555555555', annualRenewalPrice: 5n,
+      namespaceClaimsRemaining: 99n, scopeClaimsRemaining: 9n, minFreeLabelLength: 8,
+      issuanceEnabled: true, salesEnabled: false,
+      scopeAuthorizationHash: authorizationHash, authorityValidUntil: 4000n,
+    },
   };
   const input = { requestId: h('9'), label: 'member001', recipient: authorization.controller };
-  const timing = { collectionMarginSeconds: 60, signingMarginSeconds: 60, inclusionMarginSeconds: 60 };
-  const prepare = (now = 1000n) => prepareSharedClaimV4(abi, source, snapshot, authorization, input, now, timing);
+  const timing = { signingMarginSeconds: 60, inclusionMarginSeconds: 60 };
+  const prepare = (now = 1000n, mandateValidUntil?: bigint) =>
+    prepareSharedClaimV4(abi, source, snapshot, authorization, input, now, timing, mandateValidUntil);
   return { source, authorization, snapshot, input, timing, prepare };
 }
 
-test('V4 uses compiled fields, exact authorization and a deadline inside scope validity', () => {
+test('V4 uses compiled fields, exact authorization and namespace/grant deadlines without recipient consent', () => {
   const f = fixture(), op = f.prepare();
   assert.equal(op.schema, 'pirate.member-name-claim/4');
   assert.equal(op.transactionReady, false);
-  assert.equal(op.claim.deadline, 1499n);
-  assert.equal(op.submitBy, 1379n);
+  assert.equal(op.claim.deadline, 1900n);
+  assert.equal(op.submitBy, 1840n);
+  assert.equal(op.grantSigner, f.snapshot.scope.grantSigner);
   assert.equal(op.claim.scopeAuthorizationHash, f.snapshot.scope.authorizationHash);
   assert.equal(op.claim.communityId, f.authorization.communityId);
   assert.equal(op.claim.namespaceId, f.authorization.namespaceId);
@@ -77,11 +88,11 @@ test('unverified B cannot borrow A scope even in the same namespace', () => {
   assert.throws(() => f.prepare(), /v4_scope_binding/);
 });
 
-test('expired B refuses while global namespace evidence is fresh', () => {
+test('independent external mandate end date bounds deadlines and refuses once elapsed', () => {
   const f = fixture();
-  assert.equal(f.snapshot.authority.validUntil, 4000n);
-  assert.throws(() => f.prepare(1500n), /v4_scope_unavailable/);
-  assert.throws(() => f.prepare(1501n), /v4_scope_unavailable/);
+  assert.equal(f.prepare(1000n, 1500n).claim.deadline, 1499n);
+  assert.throws(() => f.prepare(1500n, 1500n), /v4_scope_unavailable/);
+  assert.throws(() => f.prepare(1000n, 1120n), /v4_claim_window_insufficient/);
 });
 
 test('revoked and unconfigured scopes refuse independently of quote flags', () => {
@@ -111,67 +122,53 @@ test('changed namespace authorization and inconsistent quote revisions refuse', 
   assert.throws(() => f.prepare(), /v4_scope_binding/);
 });
 
-test('scope refresh keeps the commitment and cannot lengthen an already prepared grant', () => {
-  const f = fixture(), original = f.prepare();
-  f.snapshot.scope.observedAt = 1000n;
-  f.snapshot.scope.validUntil = 2000n;
-  f.snapshot.quote.scopeValidUntil = 2000n;
-  const fresh = f.prepare();
-  assert.equal(fresh.claim.scopeAuthorizationHash, original.claim.scopeAuthorizationHash);
-  assert.equal(original.claim.deadline, 1499n);
-  assert.equal(fresh.claim.deadline, 1900n);
-  assert.notEqual(fresh.requestHash, original.requestHash);
-  // Repreparing is not a permitted retry: the caller must retain the original operation.
-  assert.equal(original.claim.requestId, f.input.requestId);
-});
-
-test('explicit collection margin includes the exact boundary and rejects one second later', () => {
-  const f = fixture();
-  assert.equal(f.prepare(1319n).claim.deadline, 1499n);
-  assert.throws(() => f.prepare(1320n), /v4_claim_window_insufficient/);
-});
-
-test('scope-limited window can fail despite a long namespace lifetime', () => {
-  const f = fixture();
-  f.snapshot.scope.validUntil = 1180n;
-  f.snapshot.quote.scopeValidUntil = 1180n;
-  assert.throws(() => f.prepare(), /v4_claim_window_insufficient/);
-});
-
 test('namespace validity and the 900-second limit independently bound deadlines', () => {
   const f = fixture();
-  f.snapshot.scope.validUntil = 5000n;
-  f.snapshot.quote.scopeValidUntil = 5000n;
   assert.equal(f.prepare().claim.deadline, 1900n);
   f.snapshot.authority.validUntil = 1300n;
+  f.snapshot.quote.authorityValidUntil = 1300n;
   assert.equal(f.prepare().claim.deadline, 1299n);
+  assert.equal(f.prepare(1179n).claim.deadline, 1299n);
+  assert.throws(() => f.prepare(1180n), /v4_claim_window_insufficient/);
 });
 
 test('no zero, negative, noninteger or excessive timing policy is accepted', () => {
   for (const value of [0, -1, 1.5, NaN, Infinity, 901]) {
     const f = fixture();
-    f.timing.collectionMarginSeconds = value;
+    f.timing.signingMarginSeconds = value;
     assert.throws(() => f.prepare(), /v4_timing/);
   }
 });
 
-test('caps and grant-signer submitter separation remain enforced', () => {
+test('caps and per-scope grant-signer submitter separation remain enforced', () => {
   const f = fixture();
   f.snapshot.scope.totalClaims = 10n;
   f.snapshot.quote.scopeClaimsRemaining = 0n;
   assert.throws(() => f.prepare(), /v4_issuance_limit/);
   f.snapshot.scope.totalClaims = 1n;
   f.snapshot.quote.scopeClaimsRemaining = 9n;
-  f.snapshot.scope.submitter = f.snapshot.grantSigner;
+  f.snapshot.scope.submitter = f.snapshot.scope.grantSigner;
   assert.throws(() => f.prepare(), /v4_roles/);
 });
 
-test('premiums, reservations, short and noncanonical labels have no paid fallback', () => {
+test('configurable minFreeLabelLength enforces 7/8/9 boundaries and premiums/reservations refuse free flow', () => {
   const f = fixture();
+  f.snapshot.quote.minFreeLabelLength = 9;
+  f.input.label = 'seven77';
+  assert.throws(() => f.prepare(), /v4_not_free/);
+  f.input.label = 'eight888';
+  assert.throws(() => f.prepare(), /v4_not_free/);
+  f.input.label = 'nine99999';
+  assert.equal(f.prepare().claim.label, 'nine99999');
+
+  f.snapshot.quote.minFreeLabelLength = 7;
+  f.input.label = 'seven77';
+  assert.equal(f.prepare().claim.label, 'seven77');
+
   f.snapshot.quote.initialPrice = 1n;
   assert.throws(() => f.prepare(), /v4_not_free/);
   f.snapshot.quote.initialPrice = 0n;
-  f.snapshot.quote.reservedFor = f.snapshot.grantSigner;
+  f.snapshot.quote.reservedFor = f.snapshot.scope.grantSigner;
   assert.throws(() => f.prepare(), /v4_reserved/);
   f.snapshot.quote.reservedFor = f.input.recipient;
   for (const label of ['short', 'Member001', 'ab--cdefg', 'member001\n']) {
@@ -180,20 +177,23 @@ test('premiums, reservations, short and noncanonical labels have no paid fallbac
   }
 });
 
-test('safe snapshot chain and registry binding cannot be borrowed', () => {
+test('safe snapshot chain and registry binding accept MegaETH mainnet 4326 and cannot be borrowed', () => {
   const f = fixture();
   f.snapshot.chainId = 6343;
   assert.throws(() => f.prepare(), /v4_snapshot_binding/);
-  f.snapshot.chainId = 31337;
+  f.snapshot.chainId = 4326;
+  f.source.chainId = 4326;
+  const authHash4326 = hashTypedData(scopeAuthorizationTypedDataV4(abi, f.source, f.authorization));
+  f.snapshot.scope.authorizationHash = authHash4326;
+  f.snapshot.quote.scopeAuthorizationHash = authHash4326;
+  assert.equal(f.prepare().source.chainId, 4326);
   f.snapshot.registry = '0x7777777777777777777777777777777777777777';
   assert.throws(() => f.prepare(), /v4_snapshot_binding/);
 });
 
-test('future clock and observations cannot extend the preparation lifetime', () => {
+test('future clock cannot extend preparation lifetime', () => {
   const f = fixture();
   assert.throws(() => f.prepare(999n), /v4_clock/);
-  f.snapshot.scope.observedAt = 1001n;
-  assert.throws(() => f.prepare(), /v4_scope_unavailable/);
 });
 
 test('compiled ABI pin and exact canonical profile strings are mandatory', () => {
@@ -215,34 +215,34 @@ test('actual V3 artifact and profile cannot silently enter the V4 preparation pa
   assert.throws(() => prepareSharedClaimV4(v3.abi, f.source, f.snapshot, f.authorization, f.input, 1000n, f.timing),
     /v4_compiled_interface_required/);
   const wrong = { ...f.source, protocolVersion: 3 };
-  // Exercise the untrusted runtime boundary without asserting it is a typed V4 profile.
   assert.throws(() => Reflect.apply(prepareSharedClaimV4, undefined,
     [abi, wrong, f.snapshot, f.authorization, f.input, 1000n, f.timing]), /v4_profile_required/);
 });
 
-test('nested consent and issuer digest bind commitment, chain, contract and version', () => {
+test('issuer digest binds commitment, chain, contract and version', () => {
   const f = fixture(), op = f.prepare();
   const issuer = claimTypedDataV4(abi, f.source, op.claim);
-  const consent = acceptanceTypedDataV4(abi, f.source, op.claim);
-  assert.equal(consent.domain.version, '4');
-  assert.deepEqual(consent.types.ClaimAcceptance, [{ name: 'claim', type: 'FreeClaim' }]);
-  assert.deepEqual(consent.message.claim, op.claim);
-  assert.notEqual(hashTypedData(consent), hashTypedData(issuer));
   const changed = { ...op.claim, scopeAuthorizationHash: h('a') };
   assert.notEqual(hashTypedData(claimTypedDataV4(abi, f.source, changed)), op.requestHash);
   assert.notEqual(hashTypedData({ ...issuer, domain: { ...issuer.domain, chainId: 6343 } }), op.requestHash);
-  assert.notEqual(hashTypedData({ ...issuer, domain: { ...issuer.domain,
-    verifyingContract: '0x7777777777777777777777777777777777777777' } }), op.requestHash);
+  assert.notEqual(hashTypedData({ ...issuer, domain: { ...issuer.domain, chainId: 4326 } }), op.requestHash);
+  assert.notEqual(hashTypedData({
+    ...issuer, domain: {
+      ...issuer.domain,
+      verifyingContract: '0x7777777777777777777777777777777777777777',
+    },
+  }), op.requestHash);
   assert.notEqual(hashTypedData({ ...issuer, domain: { ...issuer.domain, version: '3' } }), op.requestHash);
 });
 
-test('fresh namespace observations preserve scope binding and the original prepared operation', () => {
+test('fresh namespace observations up to 30 days preserve scope binding and original prepared operation', () => {
   const f = fixture(), original = f.prepare();
   f.snapshot.block.number++;
   f.snapshot.block.hash = h('a');
   f.snapshot.block.timestamp = 1010n;
   f.snapshot.authority.observedAt = 1010n;
-  f.snapshot.authority.validUntil = 5000n;
+  f.snapshot.authority.validUntil = 1010n + 30n * 86400n;
+  f.snapshot.quote.authorityValidUntil = f.snapshot.authority.validUntil;
   f.snapshot.authority.evidenceHash = h('c');
   f.snapshot.authority.freshnessVersion++;
   const next = f.prepare(1010n);
@@ -250,11 +250,8 @@ test('fresh namespace observations preserve scope binding and the original prepa
   assert.equal(next.claim.scopeRevision, original.claim.scopeRevision);
   assert.equal(next.claim.scopeAuthorizationHash, original.claim.scopeAuthorizationHash);
   assert.equal(original.claim.issuedAt, 1000n);
-  assert.equal(original.claim.deadline, 1499n);
+  assert.equal(original.claim.deadline, 1900n);
   assert.equal(original.requestHash, hashTypedData(claimTypedDataV4(abi, f.source, original.claim)));
-  assert.equal(f.snapshot.scope.totalClaims, 1n);
-  assert.equal(f.snapshot.scope.totalClaimLimit, 10n);
-  // This is preparation only. The original is not replaced or resubmitted.
 });
 
 test('same namespace hash after a new epoch cannot reuse the previous scope', () => {
@@ -277,7 +274,7 @@ test('namespace epoch is part of the compiled scope authorization digest', () =>
   assert.throws(() => scopeAuthorizationTypedDataV4(abi, f.source, f.authorization), /v4_invalid_uint64/);
 });
 
-test('namespace observation requires nonzero proof and version and bounded nonfuture time', () => {
+test('namespace observation requires nonzero proof, version and bounded nonfuture time up to 30 days', () => {
   const missing = fixture();
   missing.snapshot.authority.evidenceHash = h('0');
   assert.throws(() => missing.prepare(), /v4_invalid_digest/);
@@ -288,13 +285,15 @@ test('namespace observation requires nonzero proof and version and bounded nonfu
   future.snapshot.authority.observedAt = 1001n;
   assert.throws(() => future.prepare(), /v4_authority_unavailable/);
   const excessive = fixture();
-  excessive.snapshot.authority.validUntil = excessive.snapshot.authority.observedAt + 86401n;
+  excessive.snapshot.authority.validUntil = excessive.snapshot.authority.observedAt + 30n * 86400n + 1n;
+  excessive.snapshot.quote.authorityValidUntil = excessive.snapshot.authority.validUntil;
   assert.throws(() => excessive.prepare(), /v4_authority_unavailable/);
 });
 
 test('scope flags cannot authorize an expired suspended or migrating namespace', () => {
   const expired = fixture();
   expired.snapshot.authority.validUntil = 1000n;
+  expired.snapshot.quote.authorityValidUntil = 1000n;
   assert.throws(() => expired.prepare(), /v4_authority_unavailable/);
   const suspended = fixture();
   suspended.snapshot.authority.issuanceEnabled = false;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
+
 import {Test} from "forge-std/Test.sol";
 import {SharedNameRegistryV4} from "../../src/SharedNameRegistryV4.sol";
 import {ISharedNameRegistryV4 as IShared} from "../../src/interfaces/ISharedNameRegistryV4.sol";
@@ -8,15 +9,18 @@ import {MockUSDC} from "../mocks/MockUSDC.sol";
 abstract contract SharedNameRegistryV4TestBase is Test {
     // Disposable local fixtures only. These are not selected live fees or keys.
     uint256 internal constant GRANT_KEY = 0x12345;
-    uint256 internal constant HOLDER_KEY = 0x23456;
+    uint256 internal constant ALT_GRANT_KEY = 0x34567;
     uint256 internal constant RENEWAL_PRICE = 5e6;
+    uint64 internal constant DEFAULT_AUTH_LIFETIME = 7 days;
     bytes32 internal constant COMMUNITY = keccak256("fixture-community-instance");
     address internal admin = makeAddr("platform-admin");
+    address internal refresher = makeAddr("authority-refresher");
     address internal treasury = makeAddr("platform-treasury");
     address internal submitter = makeAddr("claim-submitter");
     address internal stranger = makeAddr("stranger");
-    address internal holder;
+    address internal holder = makeAddr("member-holder");
     address internal grantSigner;
+    address internal altGrantSigner;
     MockUSDC internal token;
     SharedNameRegistryV4 internal registry;
     bytes32 internal ns;
@@ -26,10 +30,12 @@ abstract contract SharedNameRegistryV4TestBase is Test {
         vm.chainId(31337);
         vm.warp(1_800_000_000);
         vm.roll(100);
-        holder = vm.addr(HOLDER_KEY);
         grantSigner = vm.addr(GRANT_KEY);
+        altGrantSigner = vm.addr(ALT_GRANT_KEY);
         token = new MockUSDC();
         registry = new SharedNameRegistryV4(admin, address(token), treasury);
+        vm.prank(admin);
+        registry.setRefresher(refresher);
         ns = _namespace("testtld", false);
         token.mint(holder, 1000e6);
         vm.prank(holder);
@@ -37,26 +43,32 @@ abstract contract SharedNameRegistryV4TestBase is Test {
     }
 
     function _namespace(string memory tld, bool migration) internal returns (bytes32 id) {
+        return _namespaceWith(tld, migration, admin, treasury, 10_000, DEFAULT_AUTH_LIFETIME, 8);
+    }
+
+    function _namespaceWith(
+        string memory tld,
+        bool migration,
+        address operator_,
+        address payee_,
+        uint16 pirateFeeBps_,
+        uint64 maxLifetime_,
+        uint8 minFreeLength_
+    ) internal returns (bytes32 id) {
         vm.startPrank(admin);
-        id = registry.registerNamespace(tld, migration);
+        id = registry.registerNamespace(tld, migration, operator_, payee_, pirateFeeBps_, maxLifetime_);
         registry.attestNamespace(
             id,
             keccak256("fixture-hns-authorization"),
             keccak256("fixture-hns-proof"),
             uint64(vm.getBlockTimestamp()),
             uint64(vm.getBlockTimestamp() + 1 days),
-            !migration
+            !migration,
+            bytes32(0)
         );
-        registry.configurePolicy(id, grantSigner, RENEWAL_PRICE, 100);
+        registry.configurePolicy(id, RENEWAL_PRICE, 100, minFreeLength_);
         if (!migration) {
-            registry.authorizeScope(
-                _authorization(id, COMMUNITY),
-                submitter,
-                50,
-                uint64(vm.getBlockTimestamp()),
-                uint64(vm.getBlockTimestamp() + 1800),
-                0
-            );
+            registry.authorizeScope(_authorization(id, COMMUNITY), submitter, grantSigner, 50, 0);
         }
         vm.stopPrank();
     }
@@ -73,20 +85,27 @@ abstract contract SharedNameRegistryV4TestBase is Test {
         });
     }
 
-    function _authorize(IShared.ScopeAuthorization memory a, uint64 limit, uint64 until) internal {
+    function _authorize(IShared.ScopeAuthorization memory a, uint64 limit) internal {
         uint64 revision = registry.scope(a.namespaceId, a.communityId).revision;
         vm.prank(admin);
-        registry.authorizeScope(a, submitter, limit, uint64(vm.getBlockTimestamp()), until, revision);
+        registry.authorizeScope(a, submitter, grantSigner, limit, revision);
     }
 
     function _claim(bytes32 id, string memory label) internal returns (IShared.FreeClaim memory c) {
-        IShared.NameQuote memory q = registry.quote(id, COMMUNITY, label);
+        return _claimFor(id, COMMUNITY, label, holder);
+    }
+
+    function _claimFor(bytes32 id, bytes32 community, string memory label, address recipient)
+        internal
+        returns (IShared.FreeClaim memory c)
+    {
+        IShared.NameQuote memory q = registry.quote(id, community, label);
         c = IShared.FreeClaim({
             requestId: bytes32(++requests),
-            communityId: COMMUNITY,
+            communityId: community,
             namespaceId: id,
             label: label,
-            recipient: holder,
+            recipient: recipient,
             generation: q.generation,
             authorityRevision: q.authorityRevision,
             policyRevision: q.policyRevision,
@@ -104,16 +123,14 @@ abstract contract SharedNameRegistryV4TestBase is Test {
         return abi.encodePacked(r, s, v);
     }
 
-    function _signatures(IShared.FreeClaim memory c) internal view returns (bytes memory grant, bytes memory consent) {
-        bytes32 digest = registry.requestHash(c);
-        grant = _signature(GRANT_KEY, digest);
-        consent = _signature(HOLDER_KEY, registry.recipientAcceptanceHash(c));
+    function _signGrant(IShared.FreeClaim memory c) internal view returns (bytes memory) {
+        return _signature(GRANT_KEY, registry.requestHash(c));
     }
 
     function _submit(IShared.FreeClaim memory c) internal returns (uint256) {
-        (bytes memory grant, bytes memory consent) = _signatures(c);
+        bytes memory grant = _signGrant(c);
         vm.prank(submitter);
-        return registry.claimFreeName(c, grant, consent);
+        return registry.claimFreeName(c, grant);
     }
 
     function _expectSubmit(bytes4 reason, IShared.FreeClaim memory c) internal {
@@ -121,17 +138,17 @@ abstract contract SharedNameRegistryV4TestBase is Test {
     }
 
     function _expectSubmit(bytes memory reason, IShared.FreeClaim memory c) internal {
-        (bytes memory grant, bytes memory consent) = _signatures(c);
+        bytes memory grant = _signGrant(c);
         vm.expectRevert(reason);
         vm.prank(submitter);
-        registry.claimFreeName(c, grant, consent);
+        registry.claimFreeName(c, grant);
     }
 
-    function _expectAuthorize(bytes4 reason, IShared.ScopeAuthorization memory a, uint64 limit, uint64 until) internal {
+    function _expectAuthorize(bytes4 reason, IShared.ScopeAuthorization memory a, uint64 limit) internal {
         uint64 revision = registry.scope(a.namespaceId, a.communityId).revision;
         vm.expectRevert(reason);
         vm.prank(admin);
-        registry.authorizeScope(a, submitter, limit, uint64(vm.getBlockTimestamp()), until, revision);
+        registry.authorizeScope(a, submitter, grantSigner, limit, revision);
     }
 
     function _issue(string memory label) internal returns (uint256) {

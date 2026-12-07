@@ -68,20 +68,26 @@ jobs:
       - name: Install packages
         run: npm ci
 
-      - name: Regenerate shared ABI and independent identity vectors
+      - name: Regenerate shared V3 and V4 ABIs, fingerprints, size gate and identity vectors
         run: |
           npm run gen:shared-abi
+          npm run gen:v4-abi
           forge fmt test/shared/SharedNameKeys.t.sol
-          git diff --exit-code -- packages/resolver/src/shared-abi.ts packages/resolver/abi/shared-name-registry-v3.json packages/resolver/test/shared-keys.test.ts test/shared/SharedNameKeys.t.sol
+          git diff --exit-code -- packages/resolver/src/shared-abi.ts packages/resolver/abi/shared-name-registry-v3.json packages/resolver/src/shared-v4-build.ts packages/resolver/abi/shared-name-registry-v4.json packages/resolver/test/shared-keys.test.ts test/shared/SharedNameKeys.t.sol
           test -f packages/resolver/src/shared-abi.ts
           test -f packages/resolver/abi/shared-name-registry-v3.json
-          test -z "$(git ls-files --others --exclude-standard -- packages/resolver/src/shared-abi.ts packages/resolver/abi/shared-name-registry-v3.json)"
+          test -f packages/resolver/src/shared-v4-build.ts
+          test -f packages/resolver/abi/shared-name-registry-v4.json
+          test -z "$(git ls-files --others --exclude-standard -- packages/resolver/src/shared-abi.ts packages/resolver/abi/shared-name-registry-v3.json packages/resolver/src/shared-v4-build.ts packages/resolver/abi/shared-name-registry-v4.json)"
 
       - name: Type-check and unit-test the resolver and SDK
         run: |
           npm run typecheck
           npm run test:ts
           node --test packages/sdk/test/shared-*.test.ts
+
+      - name: Shared V4 local chain acceptance (anvil with MegaETH 524,288-byte code-size limit)
+        run: npm run acceptance:v4
 
       - name: Build hnsd for regtest
         run: docker build -t pirate-registry-hnsd:v2.0.0-regtest harness/hnsd

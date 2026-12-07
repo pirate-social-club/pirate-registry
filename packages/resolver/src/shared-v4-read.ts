@@ -1,5 +1,7 @@
 import { getAddress, hashTypedData, hexToBytes, type Address, type Hex } from 'viem';
-import { scopeAuthorizationTypedDataV4, type ScopeAuthorizationV4, type SharedV4QuoteSnapshot } from '../../sdk/src/shared-names-v4.ts';
+import {
+  scopeAuthorizationTypedDataV4, type ScopeAuthorizationV4, type SharedV4QuoteSnapshot,
+} from '../../sdk/src/shared-names-v4.ts';
 import { addrKey, decodeRdata, decodeRRset, dnsKey, DNS_TYPES, RRTYPE, textKey, type DnsType } from './encoding.ts';
 import type { PinnedBlock } from './evm.ts';
 import { requireShared } from './shared-errors.ts';
@@ -10,6 +12,7 @@ type Verified = Awaited<ReturnType<typeof verifySharedSourceV4>>;
 type AuthorityV4 = SharedV4QuoteSnapshot['authority'] & { tld: string };
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const ZERO_DIGEST = '0x' + '0'.repeat(64);
+const MAX_AUTHORITY_LIFETIME = 30n * 86400n;
 
 export interface V4NamespaceContext {
   tld: string;
@@ -19,8 +22,8 @@ export interface V4NamespaceContext {
   authority: AuthorityV4;
 }
 
-/** The owner checks external HNS proof, including the exact source target and
- * authorization epoch. finish rechecks that external observation's anchor. */
+/** The owner checks live external HNS delegation and registry identity proof
+ * against the exact source target. finish rechecks that external anchor. */
 export interface V4NamespaceProofPort {
   verifyNamespace(context: V4NamespaceContext): Promise<{
     namespaceAuthorizationHash: Hex;
@@ -43,32 +46,58 @@ function read<T>(v: Verified, method: string, args: readonly unknown[]): Promise
   // The decoder uses the exact full ABI authenticated by verifySharedSourceV4.
   return v.reader.read(v.source.registry, v.abi, method, args) as Promise<T>;
 }
+
 function beforeExpiry(current: bigint, expiry: bigint) {
   requireShared(typeof expiry === 'bigint' && current < expiry, 'authority_stale', 'V4 proof expired');
 }
 
-async function namespaceContext(v: Verified, tld: string, proofs: V4NamespaceProofPort) {
+/** Resolution checks live external HNS delegation and registry identity,
+ * never gating active-name resolution on on-chain issuance attestation expiry. */
+async function resolutionNamespaceContext(v: Verified, tld: string, proofs: V4NamespaceProofPort) {
   const namespaceId = sharedNamespaceIdFor(tld);
   const authority = await read<AuthorityV4>(v, 'authority', [namespaceId]);
   requireShared(authority.tld === tld, 'namespace_mismatch', 'registry namespace differs');
   requireShared(!authority.migrationRequired, 'migration_required', 'namespace requires explicit migration');
-  requireShared(authority.revision > 0n && authority.freshnessVersion > 0n && authority.authorizationHash !== ZERO_DIGEST
-    && authority.evidenceHash !== ZERO_DIGEST && authority.observedAt <= v.reader.block.timestamp
-    && authority.validUntil > authority.observedAt && authority.validUntil - authority.observedAt <= 86400n,
-    'authority_stale', 'V4 namespace authority is unavailable');
-  beforeExpiry(v.checkTime(), authority.validUntil);
+  requireShared(authority.revision > 0n && authority.authorizationHash !== ZERO_DIGEST,
+    'authority_stale', 'V4 namespace has never been attested');
   const block = v.reader.block;
   const context = { tld, namespaceId, source: v.source, block, authority };
   const proof = await proofs.verifyNamespace(structuredClone(context));
   requireShared(proof.namespaceAuthorizationHash === authority.authorizationHash && typeof proof.finish === 'function',
-    'namespace_mismatch', 'external namespace authorization differs');
+    'namespace_mismatch', 'external namespace delegation differs');
   beforeExpiry(v.checkTime(), proof.validUntil);
-  const validUntil = proof.validUntil < authority.validUntil ? proof.validUntil : authority.validUntil;
+  return {
+    context,
+    proofValidUntil: proof.validUntil,
+    async finish() {
+      await proof.finish();
+      beforeExpiry(v.checkTime(), proof.validUntil);
+    },
+  };
+}
+
+/** Issuance preflight requires both fresh on-chain authority attestation and
+ * fresh external namespace proof. */
+async function issuanceNamespaceContext(v: Verified, tld: string, proofs: V4NamespaceProofPort) {
+  const ns = await resolutionNamespaceContext(v, tld, proofs);
+  const { authority } = ns.context;
+  requireShared(authority.issuanceEnabled && authority.freshnessVersion > 0n
+    && authority.evidenceHash !== ZERO_DIGEST && authority.observedAt <= v.reader.block.timestamp
+    && authority.maxAuthorityLifetime > 0n && authority.maxAuthorityLifetime <= MAX_AUTHORITY_LIFETIME
+    && authority.validUntil > authority.observedAt
+    && authority.validUntil - authority.observedAt <= authority.maxAuthorityLifetime,
+    'authority_stale', 'V4 namespace issuance authority is unavailable');
+  beforeExpiry(v.checkTime(), authority.validUntil);
+  const validUntil = ns.proofValidUntil < authority.validUntil ? ns.proofValidUntil : authority.validUntil;
   beforeExpiry(v.checkTime(), validUntil);
-  return { context, validUntil, async finish() {
-    await proof.finish();
-    beforeExpiry(v.checkTime(), validUntil);
-  } };
+  return {
+    context: ns.context,
+    validUntil,
+    async finish() {
+      await ns.finish();
+      beforeExpiry(v.checkTime(), validUntil);
+    },
+  };
 }
 
 /** Contract quote and authorization from one safe block. It conveys no
@@ -83,50 +112,58 @@ export async function quoteScopeClaim(options: SharedV4SourceOptions, input: {
   const namespaceId = sharedNamespaceIdFor(tld);
   requireShared(authorization.namespaceId === namespaceId, 'namespace_mismatch', 'scope names another namespace');
   const v = await verifySharedSourceV4(options);
-  const ns = await namespaceContext(v, tld, proofs);
+  const ns = await issuanceNamespaceContext(v, tld, proofs);
   const { authority } = ns.context;
   const [scope, quote, policy, authorizationHash] = await Promise.all([
     read<SharedV4QuoteSnapshot['scope']>(v, 'scope', [namespaceId, authorization.communityId]),
     read<SharedV4QuoteSnapshot['quote']>(v, 'quote', [namespaceId, authorization.communityId, label]),
-    read<{ grantSigner: Address; revision: bigint; totalClaims: bigint; totalClaimLimit: bigint }>(
-      v, 'policy', [namespaceId]),
+    read<{ annualRenewalPrice: bigint; totalClaimLimit: bigint; totalClaims: bigint; revision: bigint;
+      minFreeLabelLength: number; configured: boolean }>(v, 'policy', [namespaceId]),
     read<Hex>(v, 'scopeAuthorizationHash', [authorization]),
   ]);
   requireShared(authorizationHash !== ZERO_DIGEST
     && authorizationHash === hashTypedData(scopeAuthorizationTypedDataV4(v.abi, v.preparationSource, authorization))
     && scope.authorizationHash === authorizationHash
-    && quote.scopeAuthorizationHash === authorizationHash && authorization.namespaceAuthorizationHash === authority.authorizationHash
+    && quote.scopeAuthorizationHash === authorizationHash
+    && authorization.namespaceAuthorizationHash === authority.authorizationHash
     && scope.namespaceAuthorizationHash === authority.authorizationHash
     && authorization.namespaceAuthorizationRevision === authority.revision
-    && scope.namespaceAuthorizationRevision === authority.revision && quote.authorityRevision === authority.revision
-    && quote.scopeRevision === scope.revision && quote.scopeValidUntil === scope.validUntil
+    && scope.namespaceAuthorizationRevision === authority.revision
+    && quote.authorityRevision === authority.revision
+    && quote.scopeRevision === scope.revision
+    && quote.authorityValidUntil === authority.validUntil
     && quote.policyRevision === policy.revision
+    && Number(quote.minFreeLabelLength) === Number(policy.minFreeLabelLength)
     && quote.namespaceClaimsRemaining === policy.totalClaimLimit - policy.totalClaims
     && quote.scopeClaimsRemaining === scope.totalClaimLimit - scope.totalClaims
     && getAddress(quote.renewalToken) === v.source.constructor.paymentToken,
     'source_mismatch', 'inconsistent V4 scope, policy or quote');
-  requireShared(authority.issuanceEnabled && scope.enabled && scope.revision > 0n
-    && scope.observedAt <= v.reader.block.timestamp && scope.validUntil <= ns.validUntil
-    && scope.validUntil > scope.observedAt && scope.validUntil - scope.observedAt <= 86400n,
+  requireShared(policy.configured && scope.enabled && scope.revision > 0n,
     'authority_stale', 'V4 scope is unavailable');
-  beforeExpiry(v.checkTime(), scope.validUntil);
   const proof = await proofs.verifyScope(structuredClone({ ...ns.context, authorization }));
   requireShared(proof.evidenceHash === authorization.evidenceHash && typeof proof.finish === 'function'
-    && typeof proof.validUntil === 'bigint' && scope.validUntil <= proof.validUntil,
+    && typeof proof.validUntil === 'bigint',
     'source_mismatch', 'external scope proof does not cover the selected scope');
+  beforeExpiry(v.checkTime(), proof.validUntil);
   await proof.finish();
   await ns.finish();
   await v.finish();
   const observedAt = v.checkTime();
-  beforeExpiry(observedAt, scope.validUntil);
+  beforeExpiry(observedAt, proof.validUntil);
   const snapshot: SharedV4QuoteSnapshot = {
     chainId: v.source.chainId, registry: v.source.registry,
-    block: { ...v.reader.block, tag: 'safe' }, authority, grantSigner: getAddress(policy.grantSigner), scope, quote,
+    block: { ...v.reader.block, tag: 'safe' }, authority,
+    scope: { ...scope, submitter: getAddress(scope.submitter), grantSigner: getAddress(scope.grantSigner) },
+    quote,
   };
-  return { preparationSource: v.preparationSource, selectionSha256: v.selectionSha256,
-    authorization, snapshot, observedAt };
+  return {
+    preparationSource: v.preparationSource, selectionSha256: v.selectionSha256,
+    authorization, snapshot, observedAt, externalScopeValidUntil: proof.validUntil,
+  };
 }
 
+/** Resolve an active V4 name independently of on-chain issuance attestation
+ * expiry. Live external HNS delegation proof and token expiry bound DNS TTL. */
 export async function resolveSharedNameV4(options: SharedV4SourceOptions, input: {
   name: string;
   dnsTypes?: DnsType[];
@@ -142,17 +179,18 @@ export async function resolveSharedNameV4(options: SharedV4SourceOptions, input:
   const label = labels.at(-2)!;
   const relative = labels.slice(0, -2).join('.');
   const v = await verifySharedSourceV4(options);
-  const ns = await namespaceContext(v, tld, proofs);
+  const ns = await resolutionNamespaceContext(v, tld, proofs);
   const { namespaceId } = ns.context;
   const [tokenId, generation, status] = await read<readonly [bigint, bigint, number]>(
     v, 'currentToken', [namespaceId, label]);
   requireShared(status === 1 && generation > 0n, 'not_active', 'V4 name is inactive');
   requireShared(tokenId === sharedTokenIdFor(sharedNameKeyFor(namespaceId, label), generation),
     'identity_mismatch', 'V4 token identity differs');
-  const [holder, expiry, tokenNamespace] = await Promise.all([
+  const [holder, expiry, tokenNamespace, recordVersion] = await Promise.all([
     read<Address>(v, 'effectiveOwner', [tokenId]),
     read<bigint>(v, 'expiresAt', [tokenId]),
     read<Hex>(v, 'namespaceOf', [tokenId]),
+    read<bigint>(v, 'recordVersion', [tokenId]),
   ]);
   requireShared(tokenNamespace === namespaceId && getAddress(holder) !== ZERO_ADDRESS,
     'identity_mismatch', 'V4 token namespace or holder differs');
@@ -181,11 +219,14 @@ export async function resolveSharedNameV4(options: SharedV4SourceOptions, input:
   await ns.finish();
   await v.finish();
   const now = v.checkTime();
-  const usableUntil = expiry < ns.validUntil ? expiry : ns.validUntil;
-  requireShared(now < usableUntil, 'not_active', 'V4 name or authority expired during resolution');
+  const usableUntil = expiry < ns.proofValidUntil ? expiry : ns.proofValidUntil;
+  requireShared(now < usableUntil, 'not_active', 'V4 name or external proof expired during resolution');
   for (const set of Object.values(dns)) if (set) set.ttl = Math.min(set.ttl, Number(usableUntil - now));
-  return { name: labels.join('.'), usable: true as const, namespaceId, usableUntil,
-    token: { tokenId, generation, holder: getAddress(holder), expiry }, records: { dns, text, addr },
+  return {
+    name: labels.join('.'), usable: true as const, namespaceId, usableUntil,
+    token: { tokenId, generation, holder: getAddress(holder), expiry, recordVersion },
+    records: { dns, text, addr },
     source: v.selectionSha256, registry: v.source.registry, chainId: v.source.chainId,
-    block: v.reader.block, authority: ns.context.authority };
+    block: v.reader.block, authority: ns.context.authority,
+  };
 }

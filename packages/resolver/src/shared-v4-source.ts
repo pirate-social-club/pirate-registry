@@ -5,18 +5,10 @@ import {
 } from 'viem';
 import { PinnedReader } from './evm.ts';
 import { requireShared } from './shared-errors.ts';
+import { sharedRegistryV4Build, sharedRegistryV4Immutables } from './shared-v4-build.ts';
 
-/** Release fingerprints from the qualified solc 0.8.30 artifact at 06606e5.
- * The template contains immutable slots and is distinct from deployed code. */
-export const sharedRegistryV4Build = Object.freeze({
-  sourceCommit: '06606e5489a37bd41b67abbd5554bb183682d4c7',
-  sourceSha256: 'c4e5c6f247255dcd11575ed59d16ce2fa53408aba2aa132642ca0679982c3302',
-  abiSha256: '101acd9f82834c63c1a20310d40f5bda86391399bb18f6218c8c9b55949472b4',
-  initCodeSha256: 'd420ea468678c784a833b2229f9550fd17cbc92f7211cedd0f28463772bd817e',
-  runtimeTemplateSha256: '01fde05c6eca834ff85f7aa82a5ec44dee852937a25e03b9b489ba253a2a2957',
-});
-// Compiler immutable references grouped by the production declarations.
-const paymentTokenOffsets = [1547, 3563, 3764, 5045, 11173];
+export { sharedRegistryV4Build, sharedRegistryV4Immutables };
+
 const sha = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 export interface SharedRegistrySourceV4 {
@@ -25,7 +17,7 @@ export interface SharedRegistrySourceV4 {
   sourceCommit: string;
   sourceSha256: string;
   abiSha256: string;
-  chainId: 31337 | 6343;
+  chainId: 31337 | 6343 | 4326;
   registry: Address;
   runtimeCodeHash: Hex;
   deployment: { blockNumber: string; blockHash: Hex; transactionHash: Hex };
@@ -70,21 +62,27 @@ function address(value: unknown): Address {
 export function parseSharedRegistrySourceV4(value: unknown): SharedRegistrySourceV4 {
   const row = fields(value, ['schema', 'protocolVersion', 'sourceCommit', 'sourceSha256', 'abiSha256',
     'chainId', 'registry', 'runtimeCodeHash', 'deployment', 'constructor']);
-  const { sourceCommit, sourceSha256, abiSha256 } = sharedRegistryV4Build;
+  const { sourceSha256, abiSha256 } = sharedRegistryV4Build;
   requireShared(row.schema === 'pirate.shared-registry-source/4' && row.protocolVersion === 4
-    && row.sourceCommit === sourceCommit && row.sourceSha256 === sourceSha256 && row.abiSha256 === abiSha256,
+    && typeof row.sourceCommit === 'string' && /^[0-9a-f]{40}(?![\s\S])/.test(row.sourceCommit)
+    && row.sourceSha256 === sourceSha256 && row.abiSha256 === abiSha256,
     'source_invalid', 'unselected V4 release');
-  requireShared(row.chainId === 31337 || row.chainId === 6343, 'chain_not_allowed', 'unsupported V4 chain');
+  requireShared(row.chainId === 31337 || row.chainId === 6343 || row.chainId === 4326,
+    'chain_not_allowed', 'unsupported V4 chain');
   const deployment = fields(row.deployment, ['blockNumber', 'blockHash', 'transactionHash']);
   const blockNumber = deployment.blockNumber;
   requireShared(typeof blockNumber === 'string' && /^(0|[1-9][0-9]{0,19})(?![\s\S])/.test(blockNumber)
     && BigInt(blockNumber) <= 0xffffffffffffffffn, 'source_invalid', 'invalid deployment block');
   const constructor = fields(row.constructor, ['admin', 'paymentToken', 'treasury']);
-  return { schema: row.schema, protocolVersion: 4, sourceCommit, sourceSha256, abiSha256,
+  return {
+    schema: row.schema, protocolVersion: 4, sourceCommit: row.sourceCommit, sourceSha256, abiSha256,
     chainId: row.chainId, registry: address(row.registry), runtimeCodeHash: digest(row.runtimeCodeHash),
     deployment: { blockNumber, blockHash: digest(deployment.blockHash), transactionHash: digest(deployment.transactionHash) },
-    constructor: { admin: address(constructor.admin), paymentToken: address(constructor.paymentToken),
-      treasury: address(constructor.treasury) } };
+    constructor: {
+      admin: address(constructor.admin), paymentToken: address(constructor.paymentToken),
+      treasury: address(constructor.treasury),
+    },
+  };
 }
 
 export function sharedSourceSha256V4(value: unknown) {
@@ -92,8 +90,9 @@ export function sharedSourceSha256V4(value: unknown) {
 }
 
 function verifyRuntime(code: Hex, source: SharedRegistrySourceV4) {
-  requireShared(typeof code === 'string' && code.length === 2 + 2 * 24545 && /^0x[0-9a-fA-F]+$/.test(code)
-    && keccak256(code) === source.runtimeCodeHash, 'code_mismatch', 'V4 deployed runtime differs');
+  requireShared(typeof code === 'string' && code.length === 2 + 2 * sharedRegistryV4Build.runtimeBytes
+    && /^0x[0-9a-fA-F]+$/.test(code) && keccak256(code) === source.runtimeCodeHash,
+    'code_mismatch', 'V4 deployed runtime differs');
   const data = hexToBytes(code);
   const addressWord = (value: Address) => encodeAbiParameters([{ type: 'address' }], [value]);
   const chainWord = encodeAbiParameters([{ type: 'uint256' }], [BigInt(source.chainId)]);
@@ -109,12 +108,14 @@ function verifyRuntime(code: Hex, source: SharedRegistrySourceV4) {
       'code_mismatch', 'V4 immutable value differs from deployment');
     data.fill(0, offset, offset + 32);
   };
-  for (const offset of paymentTokenOffsets) word(offset, addressWord(source.constructor.paymentToken));
-  word(19068, addressWord(source.registry));
-  word(19110, chainWord);
-  word(19152, domainHash);
-  word(19233, nameHash);
-  word(19273, versionHash);
+  for (const offset of sharedRegistryV4Immutables.paymentTokenOffsets) {
+    word(offset, addressWord(source.constructor.paymentToken));
+  }
+  word(sharedRegistryV4Immutables.verifyingContractOffset, addressWord(source.registry));
+  word(sharedRegistryV4Immutables.chainIdOffset, chainWord);
+  word(sharedRegistryV4Immutables.domainSeparatorOffset, domainHash);
+  word(sharedRegistryV4Immutables.hashedNameOffset, nameHash);
+  word(sharedRegistryV4Immutables.hashedVersionOffset, versionHash);
   requireShared(sha(data) === sharedRegistryV4Build.runtimeTemplateSha256,
     'code_mismatch', 'runtime differs outside V4 immutables');
 }
@@ -129,11 +130,13 @@ export async function verifySharedSourceV4(options: SharedV4SourceOptions) {
   const abi = structuredClone(options.abi);
   requireShared(sha(JSON.stringify(abi)) === source.abiSha256, 'abi_mismatch', 'compiled V4 ABI differs');
   const initCode = options.initCode;
-  requireShared(typeof initCode === 'string' && initCode.length === 2 + 2 * 26050 && /^0x[0-9a-f]+$/.test(initCode)
-    && sha(hexToBytes(initCode)) === sharedRegistryV4Build.initCodeSha256,
+  requireShared(typeof initCode === 'string' && initCode.length === 2 + 2 * sharedRegistryV4Build.initCodeBytes
+    && /^0x[0-9a-f]+$/.test(initCode) && sha(hexToBytes(initCode)) === sharedRegistryV4Build.initCodeSha256,
     'source_mismatch', 'compiled V4 creation code differs');
-  const calldata = encodeDeployData({ abi, bytecode: initCode,
-    args: [source.constructor.admin, source.constructor.paymentToken, source.constructor.treasury] });
+  const calldata = encodeDeployData({
+    abi, bytecode: initCode,
+    args: [source.constructor.admin, source.constructor.paymentToken, source.constructor.treasury],
+  });
   const maxAge = options.maxAgeSeconds;
   requireShared(Number.isSafeInteger(maxAge) && maxAge > 0 && maxAge <= 5400,
     'source_invalid', 'invalid explicit V4 safe-block age');
@@ -193,8 +196,12 @@ export async function verifySharedSourceV4(options: SharedV4SourceOptions) {
     checkTime();
   };
   await finish();
-  return { source, abi, reader, selectionSha256, checkTime, finish,
-    preparationSource: Object.freeze({ schema: 'pirate.shared-registry-v4-preparation/1' as const,
+  return {
+    source, abi, reader, selectionSha256, checkTime, finish,
+    preparationSource: Object.freeze({
+      schema: 'pirate.shared-registry-v4-preparation/1' as const,
       protocolVersion: 4 as const, chainId: source.chainId, registry, sourceCommit: source.sourceCommit,
-      sourceSha256: source.sourceSha256, abiSha256: source.abiSha256, runtimeCodeHash: source.runtimeCodeHash }) };
+      sourceSha256: source.sourceSha256, abiSha256: source.abiSha256, runtimeCodeHash: source.runtimeCodeHash,
+    }),
+  };
 }

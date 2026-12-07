@@ -44,9 +44,12 @@ async function waitFor(check: () => Promise<boolean>, what: string, timeoutMs = 
 export async function startAnvil(): Promise<void> {
   // One slot per epoch: `safe` trails by one block and `finalized` by two,
   // so the resolver keeps its safe-block semantics on a local chain.
-  const child = spawn(`${FOUNDRY_BIN}/anvil`, ['--port', '18545', '--slots-in-an-epoch', '1', '--silent'], {
-    stdio: 'ignore',
-  });
+  // Code size limit matches MegaETH's published 524,288-byte deployed ceiling.
+  const child = spawn(
+    `${FOUNDRY_BIN}/anvil`,
+    ['--port', '18545', '--slots-in-an-epoch', '1', '--code-size-limit', '524288', '--silent'],
+    { stdio: 'ignore' },
+  );
   children.push(child);
   await waitFor(() => portOpen(18545), 'anvil');
 }

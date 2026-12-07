@@ -10,27 +10,28 @@ import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/Reentrancy
 import {SharedNameKeys} from "./SharedNameKeys.sol";
 import {ISharedNameRegistryV4} from "./interfaces/ISharedNameRegistryV4.sol";
 
-/// @notice Immutable shared testnet registry. See docs/shared-name-scope-v4.md.
-/// Lifecycle and record-manager rules derive from this repository's protocol-2
-/// SLDRegistry; its deployed source and terms remain unchanged.
+/// @notice Immutable MegaETH shared registry. See docs/shared-name-scope-v4.md.
+/// Sale policy and pull-withdrawal properties derive from this repository's
+/// protocol-2 SLDRegistry; its deployed source and terms remain unchanged.
 contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, ISharedNameRegistryV4 {
     using SafeERC20 for IERC20;
 
     uint16 public constant override PROTOCOL_VERSION = 4;
     uint256 public constant YEAR = 365 days;
     uint256 public constant GRACE = 30 days;
+    uint256 public constant MAX_PURCHASE_YEARS = 5;
     uint256 public constant MAX_RENEWAL_YEARS = 5;
     uint256 public constant MAX_REMAINING = 3650 days;
     uint256 public constant MAX_RECORD_BYTES = 1024;
-    uint256 public constant MAX_AUTHORITY_LIFETIME = 1 days;
+    uint256 public constant MAX_AUTHORITY_LIFETIME = 30 days;
     uint256 public constant MAX_GRANT_LIFETIME = 15 minutes;
+    uint256 public constant NOT_FOR_SALE = type(uint256).max;
+    uint256 public constant MAX_LENGTH_TIERS = 10;
+    uint256 public constant BPS_DENOMINATOR = 10_000;
+
     bytes32 public constant CLAIM_TYPEHASH = keccak256(
         "FreeClaim(bytes32 requestId,bytes32 communityId,bytes32 namespaceId,string label,address recipient,uint64 generation,uint64 authorityRevision,uint64 policyRevision,uint64 scopeRevision,bytes32 scopeAuthorizationHash,uint64 issuedAt,uint64 deadline,uint8 years_,uint256 maxCost)"
     );
-    bytes32 public constant ACCEPTANCE_TYPEHASH = keccak256(
-        "ClaimAcceptance(FreeClaim claim)FreeClaim(bytes32 requestId,bytes32 communityId,bytes32 namespaceId,string label,address recipient,uint64 generation,uint64 authorityRevision,uint64 policyRevision,uint64 scopeRevision,bytes32 scopeAuthorizationHash,uint64 issuedAt,uint64 deadline,uint8 years_,uint256 maxCost)"
-    );
-
     bytes32 public constant SCOPE_AUTHORIZATION_TYPEHASH = keccak256(
         "ScopeAuthorization(bytes32 namespaceId,bytes32 communityId,bytes32 installationId,address controller,bytes32 namespaceAuthorizationHash,uint64 namespaceAuthorizationRevision,bytes32 evidenceHash)"
     );
@@ -43,24 +44,30 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         uint256 annualRenewalPrice;
     }
 
-    struct NamePolicy {
-        uint256 initialPrice;
-        address reservedFor;
-    }
-
     address public admin;
     address public pendingAdmin;
+    address public override refresher;
     address public treasury;
     address public immutable override paymentToken;
+
+    uint256 private _pirateOwed;
+    uint256 private _totalPayeeOwed;
+    mapping(address => uint256) private _owed;
+
     mapping(bytes32 => Authority) private _authorities;
+    mapping(bytes32 => SaleConfig) private _saleConfigs;
+    mapping(bytes32 => uint256[]) private _lengthPrices;
     mapping(bytes32 => Policy) private _policies;
     mapping(bytes32 => mapping(bytes32 => Scope)) private _scopes;
-    mapping(bytes32 => NamePolicy) private _namePolicies;
+    mapping(bytes32 => bool) private _premiumSet;
+    mapping(bytes32 => uint256) private _premiumPrice;
+    mapping(bytes32 => address) private _reservations;
     mapping(bytes32 => uint64) private _generations;
     mapping(uint256 => TokenState) private _tokens;
     mapping(uint256 => string) private _labels;
     mapping(uint256 => address) private _managers;
-    mapping(uint256 => mapping(bytes32 => bytes)) private _records;
+    mapping(uint256 => uint64) private _recordVersions;
+    mapping(uint256 => mapping(uint64 => mapping(bytes32 => bytes))) private _records;
     mapping(bytes32 => mapping(bytes32 => ClaimReceipt)) private _receipts;
 
     modifier onlyAdmin() {
@@ -68,11 +75,23 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         _;
     }
 
+    modifier onlyAdminOrRefresher() {
+        if (msg.sender != admin && (refresher == address(0) || msg.sender != refresher)) revert Unauthorized();
+        _;
+    }
+
+    modifier onlyOperator(bytes32 namespaceId) {
+        _authority(namespaceId);
+        address op = _saleConfigs[namespaceId].operator;
+        if (op == address(0) || msg.sender != op) revert Unauthorized();
+        _;
+    }
+
     constructor(address admin_, address paymentToken_, address treasury_)
         ERC721("Pirate Shared Names", "PSN")
         EIP712("PirateSharedNames", "4")
     {
-        if (block.chainid != 6343 && block.chainid != 31337) {
+        if (block.chainid != 4326 && block.chainid != 6343 && block.chainid != 31337) {
             revert UnsupportedChain();
         }
         if (admin_ == address(0) || paymentToken_.code.length == 0) revert InvalidConfiguration();
@@ -88,11 +107,11 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
 
     // These are the fixed constructor values. Preserve the public metadata
     // surface without carrying generic string/URI construction into runtime.
-    function name() public view override returns (string memory) {
+    function name() public pure override returns (string memory) {
         return "Pirate Shared Names";
     }
 
-    function symbol() public view override returns (string memory) {
+    function symbol() public pure override returns (string memory) {
         return "PSN";
     }
 
@@ -107,7 +126,7 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         override
         returns (
             bytes1 fields,
-            string memory name,
+            string memory name_,
             string memory version,
             uint256 chainId,
             address verifyingContract,
@@ -126,43 +145,141 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         return SharedNameKeys.tokenIdFor(nameKey, generation);
     }
 
-    function registerNamespace(string calldata tld, bool migrationRequired)
-        external
-        onlyAdmin
-        returns (bytes32 namespaceId)
-    {
+    // ---------------------------------------------------------------------
+    // Pirate governance and authority lifecycle
+    // ---------------------------------------------------------------------
+
+    function registerNamespace(
+        string calldata tld,
+        bool migrationRequired,
+        address operator_,
+        address payee_,
+        uint16 pirateFeeBps_,
+        uint64 maxAuthorityLifetime_
+    ) external onlyAdmin returns (bytes32 namespaceId) {
         namespaceId = namespaceIdFor(tld);
         if (bytes(_authorities[namespaceId].tld).length != 0) revert InvalidConfiguration();
-        _authorities[namespaceId].tld = tld;
-        _authorities[namespaceId].migrationRequired = migrationRequired;
-        emit NamespaceRegistered(namespaceId, tld, migrationRequired);
+        if (
+            payee_ == address(0) || payee_ == address(this) || pirateFeeBps_ > BPS_DENOMINATOR
+                || maxAuthorityLifetime_ == 0 || maxAuthorityLifetime_ > MAX_AUTHORITY_LIFETIME
+        ) revert InvalidConfiguration();
+
+        Authority storage a = _authorities[namespaceId];
+        a.tld = tld;
+        a.migrationRequired = migrationRequired;
+        a.maxAuthorityLifetime = maxAuthorityLifetime_;
+
+        SaleConfig storage sc = _saleConfigs[namespaceId];
+        sc.operator = operator_;
+        sc.payee = payee_;
+        sc.pirateFeeBps = pirateFeeBps_;
+        sc.salesEnabled = false;
+
+        _lengthPrices[namespaceId].push(NOT_FOR_SALE);
+
+        emit NamespaceRegistered(
+            namespaceId, tld, migrationRequired, operator_, payee_, pirateFeeBps_, maxAuthorityLifetime_
+        );
     }
 
+    /// @notice Initial attestation, same-hash re-attestation (including lapse
+    /// recovery) and explicit pre-opening migration completion. Changing an
+    /// existing authority hash requires `rebindNamespace`.
     function attestNamespace(
         bytes32 namespaceId,
         bytes32 authorizationHash,
         bytes32 evidenceHash,
         uint64 observedAt,
         uint64 validUntil,
-        bool issuanceEnabled
+        bool issuanceEnabled,
+        bytes32 migrationManifestHash
     ) external onlyAdmin {
         Authority storage a = _authority(namespaceId);
         if (authorizationHash == bytes32(0) || evidenceHash == bytes32(0) || observedAt < a.observedAt) {
             revert InvalidConfiguration();
         }
-        _validateObservationWindow(observedAt, validUntil);
-        if (issuanceEnabled && a.migrationRequired) revert MigrationRequired();
+        if (a.authorizationHash != bytes32(0) && authorizationHash != a.authorizationHash) {
+            revert InvalidConfiguration();
+        }
+        _validateObservationWindow(observedAt, validUntil, a.maxAuthorityLifetime);
+
+        bool completedMigration;
+        if (a.migrationRequired) {
+            if (migrationManifestHash == bytes32(0)) {
+                if (issuanceEnabled) revert MigrationRequired();
+            } else {
+                if (a.opened) revert NamespaceAlreadyOpened();
+                if (!issuanceEnabled) revert InvalidConfiguration();
+                a.migrationRequired = false;
+                a.migrationManifestHash = migrationManifestHash;
+                completedMigration = true;
+            }
+        } else if (migrationManifestHash != bytes32(0)) {
+            revert InvalidConfiguration();
+        }
+
+        bool advanceRevision = a.revision == 0 || completedMigration || issuanceEnabled != a.issuanceEnabled;
         a.authorizationHash = authorizationHash;
         a.evidenceHash = evidenceHash;
         a.observedAt = observedAt;
         a.validUntil = validUntil;
         a.issuanceEnabled = issuanceEnabled;
+        if (issuanceEnabled && !a.opened) a.opened = true;
+        if (advanceRevision) a.revision++;
+        a.freshnessVersion++;
+
+        if (completedMigration) emit MigrationCompleted(namespaceId, migrationManifestHash);
+        _emitAuthority(namespaceId, a);
+    }
+
+    /// @notice Transition an attested namespace to a new authorization hash.
+    /// Clears operator and disables sales; requires explicitly selecting or
+    /// reaffirming the payee for future renewals while preserving owed credits.
+    function rebindNamespace(
+        bytes32 namespaceId,
+        bytes32 authorizationHash,
+        bytes32 evidenceHash,
+        uint64 observedAt,
+        uint64 validUntil,
+        bool issuanceEnabled,
+        address newPayee
+    ) external onlyAdmin {
+        Authority storage a = _authority(namespaceId);
+        if (
+            a.authorizationHash == bytes32(0) || authorizationHash == bytes32(0)
+                || authorizationHash == a.authorizationHash || evidenceHash == bytes32(0) || observedAt < a.observedAt
+                || newPayee == address(0) || newPayee == address(this)
+        ) revert InvalidConfiguration();
+        _validateObservationWindow(observedAt, validUntil, a.maxAuthorityLifetime);
+        if (issuanceEnabled && a.migrationRequired) revert MigrationRequired();
+
+        SaleConfig storage sc = _saleConfigs[namespaceId];
+        if (sc.operator != address(0)) {
+            sc.operator = address(0);
+            emit NamespaceOperatorSet(namespaceId, address(0));
+        }
+        if (sc.salesEnabled) {
+            sc.salesEnabled = false;
+            uint64 policyRev = ++_policies[namespaceId].revision;
+            emit SalesEnabledSet(namespaceId, false, policyRev);
+        }
+        sc.payee = newPayee;
+        emit NamespacePayeeSet(namespaceId, newPayee);
+
+        a.authorizationHash = authorizationHash;
+        a.evidenceHash = evidenceHash;
+        a.observedAt = observedAt;
+        a.validUntil = validUntil;
+        a.issuanceEnabled = issuanceEnabled;
+        if (issuanceEnabled && !a.opened) a.opened = true;
         a.revision++;
         a.freshnessVersion++;
         _emitAuthority(namespaceId, a);
     }
 
-    /// @notice Refresh observation only; never activate, revive or reauthorize.
+    /// @notice Refresh observation on the same still-enabled authority hash
+    /// (including after a lapse). Never enables disabled issuance, bypasses
+    /// migration, changes authority hash, advances revision or revives scopes.
     function refreshNamespace(
         bytes32 namespaceId,
         bytes32 authorizationHash,
@@ -171,18 +288,19 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         uint64 validUntil,
         uint64 expectedRevision,
         uint64 expectedFreshnessVersion
-    ) external onlyAdmin {
+    ) external onlyAdminOrRefresher {
         Authority storage a = _authority(namespaceId);
         if (a.revision != expectedRevision || a.freshnessVersion != expectedFreshnessVersion) {
             revert RevisionMismatch();
         }
         if (a.migrationRequired) revert MigrationRequired();
-        if (!a.issuanceEnabled || block.timestamp >= a.validUntil) revert AuthorityUnavailable();
+        if (a.authorizationHash == bytes32(0) || !a.issuanceEnabled) revert AuthorityUnavailable();
         if (
-            authorizationHash == bytes32(0) || authorizationHash != a.authorizationHash || evidenceHash == bytes32(0)
-                || observedAt <= a.observedAt || validUntil < a.validUntil
+            authorizationHash != a.authorizationHash || evidenceHash == bytes32(0) || observedAt <= a.observedAt
+                || validUntil < a.validUntil
         ) revert InvalidConfiguration();
-        _validateObservationWindow(observedAt, validUntil);
+        _validateObservationWindow(observedAt, validUntil, a.maxAuthorityLifetime);
+
         a.evidenceHash = evidenceHash;
         a.observedAt = observedAt;
         a.validUntil = validUntil;
@@ -193,32 +311,61 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
     function setNamespaceIssuance(bytes32 namespaceId, bool enabled) external onlyAdmin {
         Authority storage a = _authority(namespaceId);
         if (enabled && a.migrationRequired) revert MigrationRequired();
-        if (enabled && (a.evidenceHash == bytes32(0) || block.timestamp >= a.validUntil)) {
+        if (
+            enabled
+                && (a.authorizationHash == bytes32(0)
+                    || a.evidenceHash == bytes32(0)
+                    || block.timestamp >= a.validUntil)
+        ) {
             revert AuthorityUnavailable();
         }
-        a.issuanceEnabled = enabled;
-        a.revision++;
+        if (enabled && !a.opened) a.opened = true;
+        if (enabled != a.issuanceEnabled) {
+            a.issuanceEnabled = enabled;
+            a.revision++;
+        }
         _emitAuthority(namespaceId, a);
+    }
+
+    function setMaxAuthorityLifetime(bytes32 namespaceId, uint64 maxLifetime) external onlyAdmin {
+        Authority storage a = _authority(namespaceId);
+        if (maxLifetime == 0 || maxLifetime > MAX_AUTHORITY_LIFETIME) revert InvalidConfiguration();
+        a.maxAuthorityLifetime = maxLifetime;
+        emit MaxAuthorityLifetimeSet(namespaceId, maxLifetime);
+    }
+
+    function setNamespaceOperator(bytes32 namespaceId, address newOperator) external onlyAdmin {
+        _authority(namespaceId);
+        _saleConfigs[namespaceId].operator = newOperator;
+        emit NamespaceOperatorSet(namespaceId, newOperator);
+    }
+
+    function setPirateFeeBps(bytes32 namespaceId, uint16 newFeeBps) external onlyAdmin {
+        _authority(namespaceId);
+        SaleConfig storage sc = _saleConfigs[namespaceId];
+        if (newFeeBps >= sc.pirateFeeBps) revert InvalidConfiguration();
+        sc.pirateFeeBps = newFeeBps;
+        emit PirateFeeBpsChanged(namespaceId, newFeeBps);
     }
 
     function configurePolicy(
         bytes32 namespaceId,
-        address grantSigner,
         uint256 annualRenewalPrice,
-        uint64 totalClaimLimit
+        uint64 totalClaimLimit,
+        uint8 minFreeLabelLength
     ) external onlyAdmin {
         _authority(namespaceId);
         Policy storage p = _policies[namespaceId];
         if (
-            grantSigner == address(0) || totalClaimLimit == 0 || totalClaimLimit < p.totalClaims
-                || annualRenewalPrice > type(uint128).max
+            totalClaimLimit == 0 || totalClaimLimit < p.totalClaims || annualRenewalPrice > type(uint128).max
+                || minFreeLabelLength == 0 || minFreeLabelLength > 63
         ) revert InvalidConfiguration();
-        p.grantSigner = grantSigner;
         p.annualRenewalPrice = annualRenewalPrice;
         p.totalClaimLimit = totalClaimLimit;
+        p.minFreeLabelLength = minFreeLabelLength;
         p.configured = true;
         p.revision++;
-        emit PolicyConfigured(namespaceId, grantSigner, annualRenewalPrice, totalClaimLimit, p.revision);
+        emit PolicyConfigured(namespaceId, annualRenewalPrice, totalClaimLimit, minFreeLabelLength, p.revision);
     }
 
     function scopeAuthorizationHash(ScopeAuthorization calldata authorization) public view returns (bytes32) {
@@ -229,67 +376,45 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
     function authorizeScope(
         ScopeAuthorization calldata authorization,
         address submitter,
+        address grantSigner,
         uint64 totalClaimLimit,
-        uint64 observedAt,
-        uint64 validUntil,
         uint64 expectedRevision
     ) external onlyAdmin {
-        _validateScopeAttestation(authorization, observedAt, validUntil);
+        Authority storage a = _authority(authorization.namespaceId);
+        if (a.migrationRequired) revert MigrationRequired();
+        if (!a.issuanceEnabled || block.timestamp >= a.validUntil) revert AuthorityUnavailable();
+        if (
+            authorization.communityId == bytes32(0) || authorization.installationId == bytes32(0)
+                || authorization.controller == address(0) || authorization.evidenceHash == bytes32(0)
+                || authorization.namespaceAuthorizationHash == bytes32(0)
+                || authorization.namespaceAuthorizationHash != a.authorizationHash
+                || authorization.namespaceAuthorizationRevision != a.revision
+                || !_policies[authorization.namespaceId].configured
+        ) revert InvalidConfiguration();
+
         Scope storage s = _scopes[authorization.namespaceId][authorization.communityId];
         if (s.revision != expectedRevision) revert RevisionMismatch();
         if (
-            submitter == address(0) || submitter == _policies[authorization.namespaceId].grantSigner
-                || totalClaimLimit == 0 || totalClaimLimit < s.totalClaims || observedAt < s.observedAt
+            submitter == address(0) || grantSigner == address(0) || submitter == grantSigner || totalClaimLimit == 0
+                || totalClaimLimit < s.totalClaims
         ) revert InvalidConfiguration();
+
         s.submitter = submitter;
+        s.grantSigner = grantSigner;
         s.totalClaimLimit = totalClaimLimit;
         s.enabled = true;
         s.authorizationHash = scopeAuthorizationHash(authorization);
         s.namespaceAuthorizationHash = authorization.namespaceAuthorizationHash;
         s.namespaceAuthorizationRevision = authorization.namespaceAuthorizationRevision;
-        s.observedAt = observedAt;
-        s.validUntil = validUntil;
         s.revision++;
-        _emitScopeAuthorized(authorization, s);
-    }
-
-    function _emitScopeAuthorized(ScopeAuthorization calldata authorization, Scope storage s) private {
         emit ScopeAuthorized(
             authorization.namespaceId,
             authorization.communityId,
             s.authorizationHash,
             authorization,
-            s.submitter,
-            s.totalClaimLimit,
-            s.observedAt,
-            s.validUntil,
-            s.revision
-        );
-    }
-
-    /// @notice Freshness only. Cannot revive, rebind, rotate a role or replenish a cap.
-    function refreshScope(
-        ScopeAuthorization calldata authorization,
-        uint64 observedAt,
-        uint64 validUntil,
-        uint64 expectedRevision
-    ) external onlyAdmin {
-        _validateScopeAttestation(authorization, observedAt, validUntil);
-        Scope storage s = _scopes[authorization.namespaceId][authorization.communityId];
-        if (s.revision != expectedRevision) revert RevisionMismatch();
-        if (!_scopeCurrent(s, _authorities[authorization.namespaceId])) revert ScopeUnavailable();
-        if (
-            scopeAuthorizationHash(authorization) != s.authorizationHash || observedAt <= s.observedAt
-                || validUntil < s.validUntil
-        ) revert InvalidConfiguration();
-        s.observedAt = observedAt;
-        s.validUntil = validUntil;
-        emit ScopeRefreshed(
-            authorization.namespaceId,
-            authorization.communityId,
-            s.authorizationHash,
-            observedAt,
-            validUntil,
+            submitter,
+            grantSigner,
+            totalClaimLimit,
             s.revision
         );
     }
@@ -304,51 +429,401 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         emit ScopeRevoked(namespaceId, communityId, s.authorizationHash, s.revision);
     }
 
-    function _validateScopeAttestation(ScopeAuthorization calldata authorization, uint64 observedAt, uint64 validUntil)
-        private
-        view
+    /// @notice Recreate existing holders, terms and records before a namespace
+    /// opens for the first time. Permanently locked once `authority.opened` is set.
+    function importNames(bytes32 namespaceId, ImportedName[] calldata entries) external onlyAdmin nonReentrant {
+        Authority storage a = _authority(namespaceId);
+        if (a.opened) revert NamespaceAlreadyOpened();
+        uint256 count = entries.length;
+        if (count == 0) revert InvalidConfiguration();
+
+        for (uint256 i; i < count; ++i) {
+            ImportedName calldata entry = entries[i];
+            if (
+                entry.holder == address(0) || entry.expiry == 0 || uint256(entry.expiry) + GRACE <= block.timestamp
+                    || uint256(entry.expiry) > block.timestamp + MAX_REMAINING
+                    || entry.annualRenewalPrice > type(uint128).max
+            ) revert InvalidConfiguration();
+
+            bytes32 key = nameKeyFor(namespaceId, entry.label);
+            if (_generations[key] != 0) revert Unavailable();
+
+            uint256 tokenId = tokenIdFor(key, 1);
+            _generations[key] = 1;
+            TokenState storage t = _tokens[tokenId];
+            t.namespaceId = namespaceId;
+            t.nameKey = key;
+            t.generation = 1;
+            t.expiry = entry.expiry;
+            t.annualRenewalPrice = entry.annualRenewalPrice;
+            _labels[tokenId] = entry.label;
+
+            uint256 recCount = entry.records.length;
+            for (uint256 j; j < recCount; ++j) {
+                ImportedRecord calldata rec = entry.records[j];
+                if (rec.value.length > MAX_RECORD_BYTES) revert RecordTooLarge();
+                if (rec.value.length != 0) {
+                    _records[tokenId][0][rec.key] = rec.value;
+                    emit RecordSet(tokenId, rec.key, rec.value);
+                }
+            }
+
+            _mint(entry.holder, tokenId);
+            emit NameImported(
+                namespaceId, key, entry.label, tokenId, 1, entry.holder, entry.expiry, entry.annualRenewalPrice
+            );
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Namespace operator sale-policy powers
+    // ---------------------------------------------------------------------
+
+    function setPrice(bytes32 namespaceId, uint256 annualPrice) external onlyOperator(namespaceId) {
+        uint256[] memory prices = new uint256[](1);
+        prices[0] = annualPrice;
+        _setLengthPrices(namespaceId, prices);
+    }
+
+    function setLengthPrices(bytes32 namespaceId, uint256[] calldata prices) external onlyOperator(namespaceId) {
+        _setLengthPrices(namespaceId, prices);
+    }
+
+    function setPremiumPrices(bytes32 namespaceId, string[] calldata labels, uint256[] calldata prices)
+        external
+        onlyOperator(namespaceId)
     {
-        Authority storage a = _authority(authorization.namespaceId);
+        uint256 count = labels.length;
+        if (count == 0 || count != prices.length) revert LengthMismatch();
+        uint64 revision = ++_policies[namespaceId].revision;
+        for (uint256 i; i < count; ++i) {
+            uint256 price = prices[i];
+            if (price != NOT_FOR_SALE && price > type(uint128).max) revert InvalidPrices();
+            bytes32 key = nameKeyFor(namespaceId, labels[i]);
+            _premiumSet[key] = true;
+            _premiumPrice[key] = price;
+            emit PremiumPriceSet(namespaceId, key, labels[i], price, revision);
+        }
+    }
+
+    function clearPremiumPrices(bytes32 namespaceId, string[] calldata labels) external onlyOperator(namespaceId) {
+        uint256 count = labels.length;
+        if (count == 0) revert LengthMismatch();
+        uint64 revision = ++_policies[namespaceId].revision;
+        for (uint256 i; i < count; ++i) {
+            bytes32 key = nameKeyFor(namespaceId, labels[i]);
+            delete _premiumSet[key];
+            delete _premiumPrice[key];
+            emit PremiumPriceCleared(namespaceId, key, labels[i], revision);
+        }
+    }
+
+    function setReservations(bytes32 namespaceId, string[] calldata labels, address[] calldata claimants)
+        external
+        onlyOperator(namespaceId)
+    {
+        uint256 count = labels.length;
+        if (count == 0 || count != claimants.length) revert LengthMismatch();
+        uint64 revision = ++_policies[namespaceId].revision;
+        for (uint256 i; i < count; ++i) {
+            bytes32 key = nameKeyFor(namespaceId, labels[i]);
+            _reservations[key] = claimants[i];
+            emit ReservationSet(namespaceId, key, labels[i], claimants[i], revision);
+        }
+    }
+
+    function setSalesEnabled(bytes32 namespaceId, bool enabled) external onlyOperator(namespaceId) {
+        _saleConfigs[namespaceId].salesEnabled = enabled;
+        uint64 revision = ++_policies[namespaceId].revision;
+        emit SalesEnabledSet(namespaceId, enabled, revision);
+    }
+
+    function setNamespacePayee(bytes32 namespaceId, address newPayee) external onlyOperator(namespaceId) {
+        if (newPayee == address(0) || newPayee == address(this)) revert InvalidConfiguration();
+        _saleConfigs[namespaceId].payee = newPayee;
+        emit NamespacePayeeSet(namespaceId, newPayee);
+    }
+
+    // ---------------------------------------------------------------------
+    // Issuance (scoped free claim and public paid registration)
+    // ---------------------------------------------------------------------
+
+    function requestHash(FreeClaim calldata c) public view returns (bytes32) {
+        return _hashTypedDataV4(_claimStructHash(c));
+    }
+
+    function _claimStructHash(FreeClaim calldata c) private pure returns (bytes32 digest) {
+        bytes32[15] memory words;
+        words[0] = CLAIM_TYPEHASH;
+        words[1] = c.requestId;
+        words[2] = c.communityId;
+        words[3] = c.namespaceId;
+        words[4] = keccak256(bytes(c.label));
+        words[5] = bytes32(uint256(uint160(c.recipient)));
+        words[6] = bytes32(uint256(c.generation));
+        words[7] = bytes32(uint256(c.authorityRevision));
+        words[8] = bytes32(uint256(c.policyRevision));
+        words[9] = bytes32(uint256(c.scopeRevision));
+        words[10] = c.scopeAuthorizationHash;
+        words[11] = bytes32(uint256(c.issuedAt));
+        words[12] = bytes32(uint256(c.deadline));
+        words[13] = bytes32(uint256(c.years_));
+        words[14] = bytes32(c.maxCost);
+        assembly ("memory-safe") {
+            digest := keccak256(words, 0x1e0)
+        }
+    }
+
+    function claimFreeName(FreeClaim calldata c, bytes calldata grantSignature)
+        external
+        nonReentrant
+        returns (uint256 tokenId)
+    {
+        bytes32 digest = requestHash(c);
+        ClaimReceipt storage oldReceipt = _receipts[c.communityId][c.requestId];
+        if (oldReceipt.requestHash != bytes32(0)) {
+            if (oldReceipt.requestHash != digest) revert RequestConflict();
+            revert RequestAlreadyUsed(digest, oldReceipt.tokenId);
+        }
+        _validateClaim(c, digest, grantSignature);
+
+        bytes32 key = nameKeyFor(c.namespaceId, c.label);
+        uint64 previous = _generations[key];
+        if (previous == type(uint64).max || c.generation != previous + 1) revert RevisionMismatch();
+        if (previous != 0 && _status(tokenIdFor(key, previous)) != Status.Released) revert Unavailable();
+        if (_freeInitialPrice(c.namespaceId, key, bytes(c.label).length) != 0) revert NotFree();
+        address claimant = _reservations[key];
+        if (claimant != address(0) && claimant != c.recipient) revert Reserved(claimant);
+
+        Policy storage p = _policies[c.namespaceId];
+        Scope storage s = _scopes[c.namespaceId][c.communityId];
+        if (p.totalClaims >= p.totalClaimLimit || s.totalClaims >= s.totalClaimLimit) revert IssuanceLimit();
+        p.totalClaims++;
+        s.totalClaims++;
+
+        tokenId = tokenIdFor(key, c.generation);
+        _generations[key] = c.generation;
+        {
+            TokenState storage t = _tokens[tokenId];
+            t.namespaceId = c.namespaceId;
+            t.nameKey = key;
+            t.generation = c.generation;
+            t.expiry = uint64(block.timestamp + YEAR);
+            t.annualRenewalPrice = p.annualRenewalPrice;
+        }
+        _labels[tokenId] = c.label;
+        oldReceipt.requestHash = digest;
+        oldReceipt.tokenId = tokenId;
+        oldReceipt.blockNumber = uint64(block.number);
+        if (previous != 0) _burn(tokenIdFor(key, previous));
+        _emitClaim(c, digest, key, tokenId);
+        _safeMint(c.recipient, tokenId);
+    }
+
+    /// @notice Public paid registration for an unregistered or Released label.
+    /// Requires a strictly positive price; zero-price issuance uses `claimFreeName`.
+    function register(
+        bytes32 namespaceId,
+        string calldata label,
+        uint8 years_,
+        address recipient,
+        uint256 maxCost,
+        uint256 deadline
+    ) external nonReentrant returns (uint256 tokenId) {
+        if (block.timestamp > deadline) revert DeadlinePassed();
+        if (years_ == 0 || years_ > MAX_PURCHASE_YEARS) revert InvalidYears();
+        if (recipient == address(0)) revert InvalidClaim();
+
+        Authority storage a = _authority(namespaceId);
         if (a.migrationRequired) revert MigrationRequired();
         if (!a.issuanceEnabled || block.timestamp >= a.validUntil) revert AuthorityUnavailable();
-        if (
-            authorization.communityId == bytes32(0) || authorization.installationId == bytes32(0)
-                || authorization.controller == address(0) || authorization.evidenceHash == bytes32(0)
-                || authorization.namespaceAuthorizationHash == bytes32(0)
-                || authorization.namespaceAuthorizationHash != a.authorizationHash
-                || authorization.namespaceAuthorizationRevision != a.revision
-                || !_policies[authorization.namespaceId].configured || validUntil > a.validUntil
-        ) revert InvalidConfiguration();
-        _validateObservationWindow(observedAt, validUntil);
-    }
+        if (!_saleConfigs[namespaceId].salesEnabled) revert SalesDisabled();
 
-    function _validateObservationWindow(uint64 observedAt, uint64 validUntil) private view {
-        if (
-            observedAt > block.timestamp || validUntil <= block.timestamp || validUntil <= observedAt
-                || uint256(validUntil) - observedAt > MAX_AUTHORITY_LIFETIME
-        ) revert InvalidConfiguration();
-    }
-
-    function _scopeCurrent(Scope storage s, Authority storage a) private view returns (bool) {
-        return s.enabled && s.authorizationHash != bytes32(0) && block.timestamp < s.validUntil
-            && s.namespaceAuthorizationHash == a.authorizationHash && s.namespaceAuthorizationRevision == a.revision;
-    }
-
-    function setNamePolicy(bytes32 namespaceId, string calldata label, uint256 initialPrice, address reservedFor)
-        external
-        onlyAdmin
-    {
-        _authority(namespaceId);
         bytes32 key = nameKeyFor(namespaceId, label);
-        NamePolicy storage np = _namePolicies[key];
-        np.initialPrice = initialPrice;
-        np.reservedFor = reservedFor;
-        uint64 revision = ++_policies[namespaceId].revision;
-        emit NamePolicySet(namespaceId, key, label, initialPrice, reservedFor, revision);
+        uint64 previous = _generations[key];
+        if (previous == type(uint64).max) revert Unavailable();
+        if (previous != 0 && _status(tokenIdFor(key, previous)) != Status.Released) revert Unavailable();
+
+        {
+            address claimant = _reservations[key];
+            if (claimant != address(0) && claimant != recipient) revert Reserved(claimant);
+        }
+
+        uint256 annualPrice = _annualPriceFor(namespaceId, key, bytes(label).length);
+        if (annualPrice == 0 || annualPrice == NOT_FOR_SALE) revert NotForSale();
+
+        uint256 cost = annualPrice * years_;
+        if (cost > maxCost) revert CostAboveMax(cost, maxCost);
+
+        tokenId = _recordPaidRegistration(namespaceId, key, label, previous, years_, recipient, annualPrice, cost);
+        IERC20(paymentToken).safeTransferFrom(msg.sender, address(this), cost);
+        _safeMint(recipient, tokenId);
     }
+
+    function _recordPaidRegistration(
+        bytes32 namespaceId,
+        bytes32 key,
+        string calldata label,
+        uint64 previous,
+        uint8 years_,
+        address recipient,
+        uint256 annualPrice,
+        uint256 cost
+    ) private returns (uint256 tokenId) {
+        uint64 generation = previous + 1;
+        tokenId = tokenIdFor(key, generation);
+        uint64 expiry = uint64(block.timestamp + uint256(years_) * YEAR);
+        _generations[key] = generation;
+        TokenState storage t = _tokens[tokenId];
+        t.namespaceId = namespaceId;
+        t.nameKey = key;
+        t.generation = generation;
+        t.expiry = expiry;
+        t.annualRenewalPrice = annualPrice;
+        _labels[tokenId] = label;
+        _creditRevenue(namespaceId, cost);
+        if (previous != 0) _burn(tokenIdFor(key, previous));
+        emit NameRegistered(
+            namespaceId, key, label, tokenId, generation, recipient, msg.sender, expiry, annualPrice, cost
+        );
+    }
+
+    function renew(uint256 tokenId, uint8 years_, uint256 maxCost, uint256 deadline) external nonReentrant {
+        if (block.timestamp > deadline) revert DeadlinePassed();
+        if (years_ == 0 || years_ > MAX_RENEWAL_YEARS) revert InvalidYears();
+        Status state = _status(tokenId);
+        if (state != Status.Active && state != Status.Grace) revert NotRenewable(state);
+        TokenState storage t = _tokens[tokenId];
+        uint256 expiry = uint256(t.expiry) + uint256(years_) * YEAR;
+        if (expiry > block.timestamp + MAX_REMAINING) revert TermTooLong();
+        uint256 cost = t.annualRenewalPrice * years_;
+        if (cost > maxCost) revert CostAboveMax(cost, maxCost);
+        t.expiry = uint64(expiry);
+        if (cost != 0) _creditRevenue(t.namespaceId, cost);
+        emit Renewed(tokenId, uint64(expiry), msg.sender, cost);
+        if (cost != 0) IERC20(paymentToken).safeTransferFrom(msg.sender, address(this), cost);
+    }
+
+    // ---------------------------------------------------------------------
+    // Holder record controls
+    // ---------------------------------------------------------------------
+
+    function setRecord(uint256 tokenId, bytes32 key, bytes calldata value) external {
+        if (_status(tokenId) != Status.Active) revert NotActive(tokenId);
+        if (msg.sender != _ownerOf(tokenId) && msg.sender != _managers[tokenId]) revert Unauthorized();
+        if (value.length > MAX_RECORD_BYTES) revert RecordTooLarge();
+        uint64 version = _recordVersions[tokenId];
+        if (value.length == 0) {
+            delete _records[tokenId][version][key];
+        } else {
+            _records[tokenId][version][key] = value;
+        }
+        emit RecordSet(tokenId, key, value);
+    }
+
+    function setRecordManager(uint256 tokenId, address manager) external {
+        if (_status(tokenId) != Status.Active) revert NotActive(tokenId);
+        if (msg.sender != _ownerOf(tokenId)) revert Unauthorized();
+        _managers[tokenId] = manager;
+        emit RecordManagerSet(tokenId, manager);
+    }
+
+    // ---------------------------------------------------------------------
+    // Pull withdrawals and governance handover
+    // ---------------------------------------------------------------------
+
+    /// @notice Permissionless withdrawal of already-earned credits to `payee`.
+    function withdraw(address payee) external nonReentrant returns (uint256 amount) {
+        amount = _owed[payee];
+        if (amount != 0) {
+            _owed[payee] = 0;
+            _totalPayeeOwed -= amount;
+        }
+        emit Withdrawn(payee, amount);
+        if (amount != 0) IERC20(paymentToken).safeTransfer(payee, amount);
+    }
+
+    /// @notice Permissionless sweep of Pirate's owed share plus any unattributed
+    /// surplus to `treasury`. Never touches `_totalPayeeOwed`.
+    function sweep() external nonReentrant {
+        uint256 balance = IERC20(paymentToken).balanceOf(address(this));
+        uint256 accounted = _totalPayeeOwed + _pirateOwed;
+        uint256 surplus = balance > accounted ? balance - accounted : 0;
+        uint256 amount = _pirateOwed + surplus;
+        if (amount > balance) amount = balance;
+        _pirateOwed = 0;
+        address destination = treasury;
+        emit Swept(destination, amount);
+        if (amount != 0) IERC20(paymentToken).safeTransfer(destination, amount);
+    }
+
+    function setRefresher(address newRefresher) external onlyAdmin {
+        refresher = newRefresher;
+        emit RefresherChanged(newRefresher);
+    }
+
+    function transferAdmin(address newAdmin) external onlyAdmin {
+        if (newAdmin == address(0)) revert InvalidConfiguration();
+        pendingAdmin = newAdmin;
+        emit AdminTransferStarted(newAdmin);
+    }
+
+    function acceptAdmin() external {
+        if (msg.sender != pendingAdmin) revert Unauthorized();
+        address old = admin;
+        admin = msg.sender;
+        pendingAdmin = address(0);
+        emit AdminTransferred(old, msg.sender);
+    }
+
+    function setTreasury(address treasury_) external onlyAdmin {
+        _setTreasury(treasury_);
+    }
+
+    // ---------------------------------------------------------------------
+    // Views
+    // ---------------------------------------------------------------------
 
     function authority(bytes32 namespaceId) external view returns (Authority memory) {
         return _authority(namespaceId);
+    }
+
+    function saleConfig(bytes32 namespaceId) external view returns (SaleConfig memory) {
+        _authority(namespaceId);
+        return _saleConfigs[namespaceId];
+    }
+
+    function lengthPrices(bytes32 namespaceId) external view returns (uint256[] memory) {
+        _authority(namespaceId);
+        return _lengthPrices[namespaceId];
+    }
+
+    function priceOf(bytes32 namespaceId, string calldata label) external view returns (uint256) {
+        _authority(namespaceId);
+        bytes32 key = nameKeyFor(namespaceId, label);
+        return _annualPriceFor(namespaceId, key, bytes(label).length);
+    }
+
+    function premiumPriceOf(bytes32 namespaceId, string calldata label)
+        external
+        view
+        returns (bool set, uint256 price)
+    {
+        _authority(namespaceId);
+        bytes32 key = nameKeyFor(namespaceId, label);
+        return (_premiumSet[key], _premiumPrice[key]);
+    }
+
+    function reservedFor(bytes32 namespaceId, string calldata label) external view returns (address) {
+        _authority(namespaceId);
+        return _reservations[nameKeyFor(namespaceId, label)];
+    }
+
+    function available(bytes32 namespaceId, string calldata label) external view returns (bool) {
+        _authority(namespaceId);
+        bytes32 key = nameKeyFor(namespaceId, label);
+        uint64 generation = _generations[key];
+        return generation == 0 || _status(tokenIdFor(key, generation)) == Status.Released;
     }
 
     function policy(bytes32 namespaceId) external view returns (Policy memory) {
@@ -369,7 +844,9 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         Authority storage a = _authority(namespaceId);
         Policy storage p = _policies[namespaceId];
         Scope storage s = _scopes[namespaceId][communityId];
+        SaleConfig storage sc = _saleConfigs[namespaceId];
         bytes32 key = nameKeyFor(namespaceId, label);
+        uint256 len = bytes(label).length;
         uint64 previous = _generations[key];
         q.status = previous == 0 ? Status.Unknown : _status(tokenIdFor(key, previous));
         q.generation = previous == type(uint64).max ? previous : previous + 1;
@@ -377,168 +854,50 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         q.policyRevision = p.revision;
         q.scopeRevision = s.revision;
         q.scopeAuthorizationHash = s.authorizationHash;
-        q.scopeValidUntil = s.validUntil;
-        q.reservedFor = _namePolicies[key].reservedFor;
-        q.initialPrice = _namePolicies[key].initialPrice;
+        q.authorityValidUntil = a.validUntil;
+        q.reservedFor = _reservations[key];
+        q.initialPrice = _freeInitialPrice(namespaceId, key, len);
+        q.paidPrice = _annualPriceFor(namespaceId, key, len);
         q.renewalToken = paymentToken;
         q.annualRenewalPrice = p.annualRenewalPrice;
         q.namespaceClaimsRemaining = p.totalClaimLimit - p.totalClaims;
         q.scopeClaimsRemaining = s.totalClaimLimit - s.totalClaims;
-        q.issuanceEnabled = a.issuanceEnabled && !a.migrationRequired && block.timestamp < a.validUntil && p.configured
-            && _scopeCurrent(s, a) && s.submitter != p.grantSigner && bytes(label).length >= 8 && q.initialPrice == 0
-            && q.namespaceClaimsRemaining != 0 && q.scopeClaimsRemaining != 0 && previous != type(uint64).max
-            && (q.status == Status.Unknown || q.status == Status.Released);
+        q.minFreeLabelLength = p.minFreeLabelLength;
+        bool openAuthority = a.issuanceEnabled && !a.migrationRequired && block.timestamp < a.validUntil;
+        bool nameAvailable = previous != type(uint64).max && (q.status == Status.Unknown || q.status == Status.Released);
+        q.issuanceEnabled = openAuthority && p.configured && _scopeCurrent(s, a) && s.submitter != s.grantSigner
+            && len >= p.minFreeLabelLength && q.initialPrice == 0 && q.namespaceClaimsRemaining != 0
+            && q.scopeClaimsRemaining != 0 && nameAvailable;
+        q.salesEnabled =
+            openAuthority && sc.salesEnabled && q.paidPrice != 0 && q.paidPrice != NOT_FOR_SALE && nameAvailable;
     }
 
-    function requestHash(FreeClaim calldata c) public view returns (bytes32) {
-        return _hashTypedDataV4(_claimStructHash(c));
-    }
-
-    function _claimStructHash(FreeClaim calldata c) private pure returns (bytes32 digest) {
-        // The same fifteen static ABI words, with typed calldata reads and
-        // explicit scalar padding, without allocating/concatenating byte buffers.
-        bytes32[15] memory words;
-        words[0] = CLAIM_TYPEHASH;
-        words[1] = c.requestId;
-        words[2] = c.communityId;
-        words[3] = c.namespaceId;
-        words[4] = keccak256(bytes(c.label));
-        words[5] = bytes32(uint256(uint160(c.recipient)));
-        words[6] = bytes32(uint256(c.generation));
-        words[7] = bytes32(uint256(c.authorityRevision));
-        words[8] = bytes32(uint256(c.policyRevision));
-        words[9] = bytes32(uint256(c.scopeRevision));
-        words[10] = c.scopeAuthorizationHash;
-        words[11] = bytes32(uint256(c.issuedAt));
-        words[12] = bytes32(uint256(c.deadline));
-        words[13] = bytes32(uint256(c.years_));
-        words[14] = bytes32(c.maxCost);
-        // A fixed-size memory array has no length prefix. Read only its
-        // fifteen allocated words (15 * 32 = 0x1e0 bytes).
-        assembly ("memory-safe") {
-            digest := keccak256(words, 0x1e0)
-        }
-    }
-
-    function recipientAcceptanceHash(FreeClaim calldata c) public view returns (bytes32) {
-        return _hashTypedDataV4(keccak256(abi.encode(ACCEPTANCE_TYPEHASH, _claimStructHash(c))));
-    }
-
-    function claimFreeName(FreeClaim calldata c, bytes calldata grantSignature, bytes calldata recipientSignature)
+    function quotePaid(bytes32 namespaceId, string calldata label, uint8 years_)
         external
-        nonReentrant
-        returns (uint256 tokenId)
+        view
+        returns (PaidQuote memory q)
     {
-        bytes32 digest = requestHash(c);
-        ClaimReceipt storage oldReceipt = _receipts[c.communityId][c.requestId];
-        if (oldReceipt.requestHash != bytes32(0)) {
-            if (oldReceipt.requestHash != digest) revert RequestConflict();
-            revert RequestAlreadyUsed(digest, oldReceipt.tokenId);
-        }
-        _validateClaim(c, digest, grantSignature, recipientSignature);
-        bytes32 key = nameKeyFor(c.namespaceId, c.label);
+        Authority storage a = _authority(namespaceId);
+        SaleConfig storage sc = _saleConfigs[namespaceId];
+        bytes32 key = nameKeyFor(namespaceId, label);
         uint64 previous = _generations[key];
-        if (previous == type(uint64).max || c.generation != previous + 1) revert RevisionMismatch();
-        if (previous != 0 && _status(tokenIdFor(key, previous)) != Status.Released) revert Unavailable();
-        NamePolicy storage np = _namePolicies[key];
-        if (np.initialPrice != 0) revert NotFree();
-        if (np.reservedFor != address(0) && np.reservedFor != c.recipient) revert Reserved(np.reservedFor);
-
-        Policy storage p = _policies[c.namespaceId];
-        Scope storage s = _scopes[c.namespaceId][c.communityId];
-        if (p.totalClaims >= p.totalClaimLimit || s.totalClaims >= s.totalClaimLimit) revert IssuanceLimit();
-        p.totalClaims++;
-        s.totalClaims++;
-        tokenId = tokenIdFor(key, c.generation);
-        _generations[key] = c.generation;
-        {
-            TokenState storage t = _tokens[tokenId];
-            t.namespaceId = c.namespaceId;
-            t.nameKey = key;
-            t.generation = c.generation;
-            t.expiry = uint64(block.timestamp + YEAR);
-            t.annualRenewalPrice = p.annualRenewalPrice;
-        }
-        _labels[tokenId] = c.label;
-        oldReceipt.requestHash = digest;
-        oldReceipt.tokenId = tokenId;
-        oldReceipt.blockNumber = uint64(block.number);
-        if (previous != 0) _burn(tokenIdFor(key, previous));
-        _emitClaim(c, digest, key, tokenId);
-        _safeMint(c.recipient, tokenId);
-    }
-
-    function _validateClaim(
-        FreeClaim calldata c,
-        bytes32 digest,
-        bytes calldata grantSignature,
-        bytes calldata recipientSignature
-    ) private view {
-        Authority storage a = _authority(c.namespaceId);
-        Policy storage p = _policies[c.namespaceId];
-        Scope storage s = _scopes[c.namespaceId][c.communityId];
-        if (a.migrationRequired) revert MigrationRequired();
-        if (!a.issuanceEnabled || block.timestamp >= a.validUntil) revert AuthorityUnavailable();
-        if (!_scopeCurrent(s, a)) revert ScopeUnavailable();
-        if (!p.configured || msg.sender != s.submitter || msg.sender == p.grantSigner) {
-            revert Unauthorized();
-        }
-        if (
-            c.authorityRevision != a.revision || c.policyRevision != p.revision || c.scopeRevision != s.revision
-                || c.scopeAuthorizationHash != s.authorizationHash
-        ) {
-            revert RevisionMismatch();
-        }
-        if (
-            c.requestId == bytes32(0) || c.communityId == bytes32(0) || c.recipient == address(0) || c.years_ != 1
-                || c.maxCost != 0 || bytes(c.label).length < 8
-        ) revert InvalidClaim();
-        if (
-            c.issuedAt > block.timestamp || c.deadline < block.timestamp || c.deadline < c.issuedAt
-                || uint256(c.deadline) - c.issuedAt > MAX_GRANT_LIFETIME || c.deadline > s.validUntil
-        ) revert GrantExpired();
-        // Validate canonical label before external signature callbacks.
-        nameKeyFor(c.namespaceId, c.label);
-        if (
-            !SignatureChecker.isValidSignatureNow(p.grantSigner, digest, grantSignature)
-                || !SignatureChecker.isValidSignatureNow(c.recipient, recipientAcceptanceHash(c), recipientSignature)
-        ) {
-            revert InvalidSignature();
-        }
+        q.status = previous == 0 ? Status.Unknown : _status(tokenIdFor(key, previous));
+        q.generation = previous == type(uint64).max ? previous : previous + 1;
+        q.reservedFor = _reservations[key];
+        q.paymentToken = paymentToken;
+        q.annualPrice = _annualPriceFor(namespaceId, key, bytes(label).length);
+        q.pirateFeeBps = sc.pirateFeeBps;
+        q.payee = sc.payee;
+        q.authorityValidUntil = a.validUntil;
+        bool validYears = years_ != 0 && years_ <= MAX_PURCHASE_YEARS;
+        if (validYears && q.annualPrice != NOT_FOR_SALE) q.totalCost = q.annualPrice * years_;
+        q.purchasable = validYears && a.issuanceEnabled && !a.migrationRequired && block.timestamp < a.validUntil
+            && sc.salesEnabled && q.annualPrice != 0 && q.annualPrice != NOT_FOR_SALE && previous != type(uint64).max
+            && (q.status == Status.Unknown || q.status == Status.Released);
     }
 
     function claimReceipt(bytes32 communityId, bytes32 requestId) external view returns (ClaimReceipt memory) {
         return _receipts[communityId][requestId];
-    }
-
-    function renew(uint256 tokenId, uint8 years_, uint256 maxCost, uint256 deadline) external nonReentrant {
-        if (block.timestamp > deadline) revert DeadlinePassed();
-        if (years_ == 0 || years_ > MAX_RENEWAL_YEARS) revert InvalidYears();
-        Status state = _status(tokenId);
-        if (state != Status.Active && state != Status.Grace) revert NotRenewable(state);
-        TokenState storage t = _tokens[tokenId];
-        uint256 expiry = uint256(t.expiry) + uint256(years_) * YEAR;
-        if (expiry > block.timestamp + MAX_REMAINING) revert TermTooLong();
-        uint256 cost = t.annualRenewalPrice * years_;
-        if (cost > maxCost) revert CostAboveMax(cost, maxCost);
-        t.expiry = uint64(expiry);
-        emit Renewed(tokenId, uint64(expiry), msg.sender, cost);
-        if (cost != 0) IERC20(paymentToken).safeTransferFrom(msg.sender, address(this), cost);
-    }
-
-    function setRecord(uint256 tokenId, bytes32 key, bytes calldata value) external {
-        if (_status(tokenId) != Status.Active) revert NotActive(tokenId);
-        if (msg.sender != _ownerOf(tokenId) && msg.sender != _managers[tokenId]) revert Unauthorized();
-        if (value.length > MAX_RECORD_BYTES) revert RecordTooLarge();
-        _records[tokenId][key] = value;
-        emit RecordSet(tokenId, key, value);
-    }
-
-    function setRecordManager(uint256 tokenId, address manager) external {
-        if (_status(tokenId) != Status.Active) revert NotActive(tokenId);
-        if (msg.sender != _ownerOf(tokenId)) revert Unauthorized();
-        _managers[tokenId] = manager;
-        emit RecordManagerSet(tokenId, manager);
     }
 
     function currentToken(bytes32 namespaceId, string calldata label)
@@ -582,7 +941,11 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
     }
 
     function record(uint256 tokenId, bytes32 key) external view returns (bytes memory) {
-        return _records[tokenId][key];
+        return _records[tokenId][_recordVersions[tokenId]][key];
+    }
+
+    function recordVersion(uint256 tokenId) external view returns (uint64) {
+        return _recordVersions[tokenId];
     }
 
     function recordManager(uint256 tokenId) external view returns (address) {
@@ -598,29 +961,109 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         return s == Status.Active || s == Status.Grace ? _ownerOf(tokenId) : address(0);
     }
 
-    function transferAdmin(address newAdmin) external onlyAdmin {
-        if (newAdmin == address(0)) revert InvalidConfiguration();
-        pendingAdmin = newAdmin;
-        emit AdminTransferStarted(newAdmin);
+    function owedBalance(address payee) external view returns (uint256) {
+        return _owed[payee];
     }
 
-    function acceptAdmin() external {
-        if (msg.sender != pendingAdmin) revert Unauthorized();
-        address old = admin;
-        admin = msg.sender;
-        pendingAdmin = address(0);
-        emit AdminTransferred(old, msg.sender);
+    function pirateOwed() external view returns (uint256) {
+        return _pirateOwed;
     }
 
-    function setTreasury(address treasury_) external onlyAdmin {
-        _setTreasury(treasury_);
+    function totalPayeeOwed() external view returns (uint256) {
+        return _totalPayeeOwed;
     }
 
-    function sweep() external nonReentrant {
-        uint256 amount = IERC20(paymentToken).balanceOf(address(this));
-        address destination = treasury;
-        emit Swept(destination, amount);
-        if (amount != 0) IERC20(paymentToken).safeTransfer(destination, amount);
+    // ---------------------------------------------------------------------
+    // Internals
+    // ---------------------------------------------------------------------
+
+    function _validateClaim(FreeClaim calldata c, bytes32 digest, bytes calldata grantSignature) private view {
+        Authority storage a = _authority(c.namespaceId);
+        Policy storage p = _policies[c.namespaceId];
+        Scope storage s = _scopes[c.namespaceId][c.communityId];
+        if (a.migrationRequired) revert MigrationRequired();
+        if (!a.issuanceEnabled || block.timestamp >= a.validUntil) revert AuthorityUnavailable();
+        if (!_scopeCurrent(s, a)) revert ScopeUnavailable();
+        if (!p.configured || msg.sender != s.submitter || msg.sender == s.grantSigner) revert Unauthorized();
+        if (
+            c.authorityRevision != a.revision || c.policyRevision != p.revision || c.scopeRevision != s.revision
+                || c.scopeAuthorizationHash != s.authorizationHash
+        ) revert RevisionMismatch();
+        if (
+            c.requestId == bytes32(0) || c.communityId == bytes32(0) || c.recipient == address(0) || c.years_ != 1
+                || c.maxCost != 0 || bytes(c.label).length < p.minFreeLabelLength
+        ) revert InvalidClaim();
+        if (
+            c.issuedAt > block.timestamp || c.deadline < block.timestamp || c.deadline < c.issuedAt
+                || uint256(c.deadline) - c.issuedAt > MAX_GRANT_LIFETIME || c.deadline > a.validUntil
+        ) revert GrantExpired();
+        // Validate canonical label before external signature callbacks.
+        nameKeyFor(c.namespaceId, c.label);
+        if (!SignatureChecker.isValidSignatureNow(s.grantSigner, digest, grantSignature)) {
+            revert InvalidSignature();
+        }
+    }
+
+    function _validateObservationWindow(uint64 observedAt, uint64 validUntil, uint64 maxLifetime) private view {
+        if (
+            observedAt > block.timestamp || validUntil <= block.timestamp || validUntil <= observedAt
+                || uint256(validUntil) - observedAt > maxLifetime
+        ) revert InvalidConfiguration();
+    }
+
+    function _scopeCurrent(Scope storage s, Authority storage a) private view returns (bool) {
+        return s.enabled && s.authorizationHash != bytes32(0) && s.namespaceAuthorizationHash == a.authorizationHash
+            && s.namespaceAuthorizationRevision == a.revision;
+    }
+
+    function _setLengthPrices(bytes32 namespaceId, uint256[] memory prices) private {
+        uint256 tiers = prices.length;
+        if (tiers == 0 || tiers > MAX_LENGTH_TIERS) revert InvalidPrices();
+        uint256 lastFinite = type(uint256).max;
+        for (uint256 i; i < tiers; ++i) {
+            uint256 price = prices[i];
+            if (price == NOT_FOR_SALE) continue;
+            if (price == 0 || price > type(uint128).max || price > lastFinite) revert InvalidPrices();
+            lastFinite = price;
+        }
+        _lengthPrices[namespaceId] = prices;
+        uint64 revision = ++_policies[namespaceId].revision;
+        emit LengthPricesChanged(namespaceId, prices, revision);
+    }
+
+    function _lengthTierPrice(bytes32 namespaceId, uint256 length) private view returns (uint256) {
+        uint256[] storage tiers = _lengthPrices[namespaceId];
+        uint256 count = tiers.length;
+        if (count == 0) return NOT_FOR_SALE;
+        return tiers[length < count ? length - 1 : count - 1];
+    }
+
+    function _annualPriceFor(bytes32 namespaceId, bytes32 key, uint256 length) private view returns (uint256) {
+        if (_premiumSet[key]) return _premiumPrice[key];
+        return _lengthTierPrice(namespaceId, length);
+    }
+
+    /// @dev Effective initial price for free-claim eligibility. Distinguishes
+    /// the default closed length tier (NOT_FOR_SALE without a per-label
+    /// override -> 0, free-eligible) from an explicit per-label block or a
+    /// configured positive length tier (nonzero -> ineligible even when
+    /// `salesEnabled` is false).
+    function _freeInitialPrice(bytes32 namespaceId, bytes32 key, uint256 length) private view returns (uint256) {
+        if (_premiumSet[key]) return _premiumPrice[key];
+        uint256 tier = _lengthTierPrice(namespaceId, length);
+        return tier == NOT_FOR_SALE ? 0 : tier;
+    }
+
+    function _creditRevenue(bytes32 namespaceId, uint256 cost) private {
+        SaleConfig storage sc = _saleConfigs[namespaceId];
+        uint256 pirateShare = (cost * sc.pirateFeeBps) / BPS_DENOMINATOR;
+        uint256 payeeShare = cost - pirateShare;
+        if (pirateShare != 0) _pirateOwed += pirateShare;
+        if (payeeShare != 0) {
+            _owed[sc.payee] += payeeShare;
+            _totalPayeeOwed += payeeShare;
+        }
+        emit RevenueCredited(namespaceId, sc.payee, payeeShare, pirateShare);
     }
 
     function _setTreasury(address destination) private {
@@ -676,9 +1119,14 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
     function _update(address to, uint256 tokenId, address auth) internal override returns (address) {
         address from = _ownerOf(tokenId);
         if (from != address(0) && to != address(0) && _status(tokenId) != Status.Active) revert NotActive(tokenId);
-        if (from != address(0) && _managers[tokenId] != address(0)) {
+        bool ownerChanged = from != address(0) && from != to;
+        if (ownerChanged && _managers[tokenId] != address(0)) {
             delete _managers[tokenId];
             emit RecordManagerSet(tokenId, address(0));
+        }
+        if (ownerChanged && to != address(0)) {
+            uint64 version = ++_recordVersions[tokenId];
+            emit RecordsCleared(tokenId, version);
         }
         return super._update(to, tokenId, auth);
     }

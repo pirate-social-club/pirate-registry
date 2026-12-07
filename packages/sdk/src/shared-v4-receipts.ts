@@ -90,32 +90,38 @@ export async function reconcileSharedClaimV4(options: SharedV4SourceOptions,
         'source_mismatch', 'missing original V4 gateway profile pin');
       requireShared(target !== source.registry && typeof gateway?.verifyOriginalGatewayCall === 'function',
         'gateway_verifier_required', 'original outer transaction requires an owned V4 gateway verifier');
-      calldata = await gateway.verifyOriginalGatewayCall(structuredClone({ source, block: reader.block,
-        gatewaySelectionSha256: signed.gatewaySelectionSha256, original: saved, target, data: tx.data }));
+      calldata = await gateway.verifyOriginalGatewayCall(structuredClone({
+        source, block: reader.block,
+        gatewaySelectionSha256: signed.gatewaySelectionSha256, original: saved, target, data: tx.data,
+      }));
     } else {
       requireShared(signed.route === 'direct' && target === source.registry,
         'digest_mismatch', 'original direct transaction target differs');
     }
     const call = decodeFunctionData({ abi, data: calldata });
-    requireShared(call.functionName === 'claimFreeName' && call.args?.length === 3,
+    requireShared(call.functionName === 'claimFreeName' && call.args?.length === 2,
       'digest_mismatch', 'original transaction does not call V4 claim');
-    const [claim, grant, acceptance] = call.args as readonly [FreeClaimV4, Hex, Hex];
+    const [claim, grant] = call.args as readonly [FreeClaimV4, Hex];
     requireShared(hashTypedData(claimTypedDataV4(abi, v.preparationSource, claim)) === op.requestHash
-      && encodeFunctionData({ abi, functionName: 'claimFreeName', args: [c, grant, acceptance] }) === calldata,
+      && encodeFunctionData({ abi, functionName: 'claimFreeName', args: [c, grant] }) === calldata,
       'digest_mismatch', 'original signed V4 calldata differs');
   }
   const recorded = await reader.read(source.registry, abi, 'claimReceipt', [c.communityId, c.requestId]) as {
     requestHash: Hex; tokenId: bigint; blockNumber: bigint;
   };
-  const provenance = { observedBlock: reader.block, selectionSha256: v.selectionSha256,
+  const provenance = {
+    observedBlock: reader.block, selectionSha256: v.selectionSha256,
     registry: source.registry, chainId: source.chainId, requestHash: op.requestHash,
-    expectedTransactionHash: signed?.hash, automaticReissueAllowed: false as const };
+    expectedTransactionHash: signed?.hash, automaticReissueAllowed: false as const,
+  };
 
   if (recorded.requestHash === ZERO_DIGEST) {
     requireShared(recorded.tokenId === 0n && recorded.blockNumber === 0n, 'receipt_mismatch', 'malformed empty V4 receipt');
     await v.finish();
-    return { ...provenance, state: reader.block.timestamp > c.deadline ? 'expired-unconsumed' as const : 'pending' as const,
-      reason: 'no_canonical_claim_receipt' as const };
+    return {
+      ...provenance, state: reader.block.timestamp > c.deadline ? 'expired-unconsumed' as const : 'pending' as const,
+      reason: 'no_canonical_claim_receipt' as const,
+    };
   }
   requireShared(recorded.requestHash === op.requestHash && recorded.tokenId === tokenId,
     'receipt_conflict', 'request ID was consumed by another V4 operation');
@@ -129,8 +135,10 @@ export async function reconcileSharedClaimV4(options: SharedV4SourceOptions,
     'receipt_reorg', 'V4 claim block unavailable');
   const entry = abi.find(item => item.type === 'event' && item.name === 'FreeNameClaimed');
   requireShared(entry?.type === 'event', 'abi_mismatch', 'compiled V4 claim event unavailable');
-  const logs = await reader.client.getLogs({ address: source.registry, blockHash: claimBlock.hash,
-    event: entry, args: { namespaceId: c.namespaceId, communityId: c.communityId, requestId: c.requestId } });
+  const logs = await reader.client.getLogs({
+    address: source.registry, blockHash: claimBlock.hash,
+    event: entry, args: { namespaceId: c.namespaceId, communityId: c.communityId, requestId: c.requestId },
+  });
   const events = parseEventLogs({ abi, eventName: 'FreeNameClaimed', logs, strict: true })
     .map(event => ({ event, args: event.args as ClaimEvent | undefined }))
     .filter(({ args }) => args?.communityId === c.communityId && args?.requestId === c.requestId);
@@ -158,9 +166,13 @@ export async function reconcileSharedClaimV4(options: SharedV4SourceOptions,
   requireShared(canonical.number === claimBlock.number && canonical.hash === claimBlock.hash
     && canonical.timestamp === claimBlock.timestamp, 'receipt_reorg', 'V4 claim block changed during recovery');
   await v.finish();
-  return { ...provenance, state: 'consumed' as const, transactionHash: receipt.transactionHash,
+  return {
+    ...provenance, state: 'consumed' as const, transactionHash: receipt.transactionHash,
     transactionHashChanged: signed !== undefined && signed.hash !== receipt.transactionHash,
-    original: { tokenId, generation: c.generation, recipient: getAddress(c.recipient), expiry: args.expiry,
-      annualRenewalPrice: args.annualRenewalPrice, renewalToken: source.constructor.paymentToken },
-    claimBlock: { number: recorded.blockNumber, hash: claimBlock.hash }, resolutionEligibility: 'not-checked' as const };
+    original: {
+      tokenId, generation: c.generation, recipient: getAddress(c.recipient), expiry: args.expiry,
+      annualRenewalPrice: args.annualRenewalPrice, renewalToken: source.constructor.paymentToken,
+    },
+    claimBlock: { number: recorded.blockNumber, hash: claimBlock.hash }, resolutionEligibility: 'not-checked' as const,
+  };
 }

@@ -9,8 +9,10 @@
     "test:ts": "node --test packages/resolver/test/*.test.ts",
     "acceptance": "node harness/acceptance.ts",
     "gen:shared-abi": "node scripts/gen-shared-abi.mjs",
+    "gen:v4-abi": "node scripts/gen-v4-abi.mjs",
     "test:shared": "node --test packages/resolver/test/shared-*.test.ts packages/sdk/test/shared-*.test.ts",
     "acceptance:shared": "node harness/shared-names-acceptance.ts",
+    "acceptance:v4": "node harness/shared-v4-acceptance.ts",
     "verify:shared-release": "node scripts/verify-shared-release.ts"
   },
   "devDependencies": {

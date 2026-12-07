@@ -16,7 +16,7 @@ import { dnsKey, encodeA, encodeRRset, RRTYPE } from '../src/encoding.ts';
 import { sharedNameKeyFor, sharedNamespaceIdFor, sharedTokenIdFor } from '../src/shared-keys.ts';
 import { quoteScopeClaim, resolveSharedNameV4, type V4ScopeProofPort } from '../src/shared-v4-read.ts';
 import {
-  sharedRegistryV4Build, sharedSourceSha256V4, verifySharedSourceV4,
+  sharedRegistryV4Build, sharedRegistryV4Immutables, sharedSourceSha256V4, verifySharedSourceV4,
 } from '../src/shared-v4-source.ts';
 
 const h = (digit: string): Hex => {
@@ -32,6 +32,7 @@ const artifact: { abi: Abi; bytecode: { object: Hex }; deployedBytecode: { objec
   new URL('../../../out/SharedNameRegistryV4.sol/SharedNameRegistryV4.json', import.meta.url), 'utf8'));
 const { abi } = artifact;
 const initCode = artifact.bytecode.object;
+const sourceCommit = 'a'.repeat(40);
 const chainId = 31337;
 const deployer = '0x1111111111111111111111111111111111111111';
 const registry = getContractAddress({ from: deployer, nonce: 5n });
@@ -49,47 +50,71 @@ const deployment = { blockNumber: '5', blockHash: h('2'), transactionHash: h('3'
 const safeHash = h('4');
 const claimBlockHash = h('5');
 const relayHash = h('6');
-const authority = { tld, authorizationHash: h('7'), evidenceHash: h('8'), observedAt: 950n,
-  validUntil: 1800n, revision: 2n, freshnessVersion: 4n, issuanceEnabled: true, migrationRequired: false };
-const authorization: ScopeAuthorizationV4 = { namespaceId, communityId: h('9'), installationId: h('a'), controller: recipient,
-  namespaceAuthorizationHash: authority.authorizationHash, namespaceAuthorizationRevision: authority.revision,
-  evidenceHash: h('b') };
+const ZERO_DIGEST = h('0');
+const baseAuthority = {
+  tld, authorizationHash: h('7'), evidenceHash: h('8'), observedAt: 950n,
+  validUntil: 1800n, maxAuthorityLifetime: 7n * 86400n, revision: 2n, freshnessVersion: 4n,
+  migrationRequired: false, issuanceEnabled: true, opened: true, migrationManifestHash: ZERO_DIGEST,
+};
+const authorization: ScopeAuthorizationV4 = {
+  namespaceId, communityId: h('9'), installationId: h('a'), controller: recipient,
+  namespaceAuthorizationHash: baseAuthority.authorizationHash, namespaceAuthorizationRevision: baseAuthority.revision,
+  evidenceHash: h('b'),
+};
 const requestId = h('c');
-const timing = { collectionMarginSeconds: 30, signingMarginSeconds: 30, inclusionMarginSeconds: 30 };
+const timing = { signingMarginSeconds: 30, inclusionMarginSeconds: 30 };
 
-function deployedCode(domainContract = registry, tamperOutsideImmutables = false) {
+function deployedCode(domainContract = registry, tamperOutsideImmutables = false, targetChainId: number = chainId) {
   const bytes = hexToBytes(artifact.deployedBytecode.object);
-  for (const offset of [1547, 3563, 3764, 5045, 11173]) bytes.set(hexToBytes(padHex(paymentToken)), offset);
-  bytes.set(hexToBytes(padHex(domainContract)), 19068);
-  bytes.set(hexToBytes(padHex(toHex(chainId))), 19110);
-  bytes.set(hexToBytes(domainSeparator({ domain: { name: 'PirateSharedNames', version: '4', chainId,
-    verifyingContract: registry } })), 19152);
-  bytes.set(hexToBytes(keccak256(stringToHex('PirateSharedNames'))), 19233);
-  bytes.set(hexToBytes(keccak256(stringToHex('4'))), 19273);
+  for (const offset of sharedRegistryV4Immutables.paymentTokenOffsets) {
+    bytes.set(hexToBytes(padHex(paymentToken)), offset);
+  }
+  bytes.set(hexToBytes(padHex(domainContract)), sharedRegistryV4Immutables.verifyingContractOffset);
+  bytes.set(hexToBytes(padHex(toHex(targetChainId))), sharedRegistryV4Immutables.chainIdOffset);
+  bytes.set(hexToBytes(domainSeparator({
+    domain: { name: 'PirateSharedNames', version: '4', chainId: targetChainId, verifyingContract: registry },
+  })), sharedRegistryV4Immutables.domainSeparatorOffset);
+  bytes.set(hexToBytes(keccak256(stringToHex('PirateSharedNames'))), sharedRegistryV4Immutables.hashedNameOffset);
+  bytes.set(hexToBytes(keccak256(stringToHex('4'))), sharedRegistryV4Immutables.hashedVersionOffset);
   if (tamperOutsideImmutables) bytes[0] ^= 1;
   return bytesToHex(bytes);
 }
 
-async function fixture(t: TestContext) {
-  const state = { code: deployedCode(), now: 1005n, safeTimestamp: 1000n, safeHashRecheck: safeHash,
+async function fixture(t: TestContext, overrideChainId: 31337 | 6343 | 4326 = 31337) {
+  const state = {
+    code: deployedCode(registry, false, overrideChainId),
+    now: 1005n, safeTimestamp: 1000n, safeHashRecheck: safeHash,
     deploymentInput: encodeDeployData({ abi, bytecode: initCode, args: [deployer, paymentToken, deployer] }),
-    scopeValidUntil: 1500n, scopeEnabled: true, externalNamespaceValidUntil: 1600n,
-    namespaceHash: authority.authorizationHash, externalScopeEvidence: authorization.evidenceHash,
-    externalScopeValidUntil: 1550n, expiry: 1200n, recordedHash: h('0'), recordedToken: 0n, recordedBlock: 0n,
-    claimBlockReorg: false, claimBlockReads: 0, receiptLogPresent: true, wrongEvent: false, receiptsSucceeded: true };
+    authorityValidUntil: baseAuthority.validUntil, authorityIssuanceEnabled: true,
+    scopeEnabled: true, externalNamespaceValidUntil: 1600n,
+    namespaceHash: baseAuthority.authorizationHash, externalScopeEvidence: authorization.evidenceHash,
+    externalScopeValidUntil: 1550n, expiry: 1200n, recordVersion: 0n, hasARecord: true,
+    recordedHash: h('0'), recordedToken: 0n, recordedBlock: 0n,
+    claimBlockReorg: false, claimBlockReads: 0, receiptLogPresent: true, wrongEvent: false, receiptsSucceeded: true,
+  };
+  const currentAuthority = () => ({
+    ...baseAuthority,
+    validUntil: state.authorityValidUntil,
+    issuanceEnabled: state.authorityIssuanceEnabled,
+  });
   const profile = () => ({
-    schema: 'pirate.shared-registry-source/4', protocolVersion: 4, ...sharedRegistryV4Build, chainId, registry,
-    runtimeCodeHash: keccak256(state.code), deployment, constructor: { admin: deployer, paymentToken, treasury: deployer },
+    schema: 'pirate.shared-registry-source/4', protocolVersion: 4, sourceCommit,
+    sourceSha256: sharedRegistryV4Build.sourceSha256, abiSha256: sharedRegistryV4Build.abiSha256,
+    chainId: overrideChainId, registry, runtimeCodeHash: keccak256(state.code), deployment,
+    constructor: { admin: deployer, paymentToken, treasury: deployer },
   });
   function options() {
-    const { initCodeSha256, runtimeTemplateSha256, ...source } = profile();
-    return { source, expectedSourceSha256: sharedSourceSha256V4(source), abi, initCode, rpcUrl,
-      maxAgeSeconds: 120, now: () => state.now };
+    const source = profile();
+    return {
+      source, expectedSourceSha256: sharedSourceSha256V4(source), abi, initCode, rpcUrl,
+      maxAgeSeconds: 120, now: () => state.now,
+    };
   }
-  const preparationSource: SharedV4SourceSelection = { schema: 'pirate.shared-registry-v4-preparation/1',
-    protocolVersion: 4, chainId, registry, runtimeCodeHash: keccak256(state.code),
-    sourceCommit: sharedRegistryV4Build.sourceCommit, sourceSha256: sharedRegistryV4Build.sourceSha256,
-    abiSha256: sharedRegistryV4Build.abiSha256 };
+  const preparationSource: SharedV4SourceSelection = {
+    schema: 'pirate.shared-registry-v4-preparation/1',
+    protocolVersion: 4, chainId: overrideChainId, registry, runtimeCodeHash: keccak256(state.code),
+    sourceCommit, sourceSha256: sharedRegistryV4Build.sourceSha256, abiSha256: sharedRegistryV4Build.abiSha256,
+  };
   const scopeHash = hashTypedData(scopeAuthorizationTypedDataV4(abi, preparationSource, authorization));
   const calls: string[] = [];
   const checks: string[] = [];
@@ -98,13 +123,17 @@ async function fixture(t: TestContext) {
       assert.equal(context.namespaceId, namespaceId);
       assert.equal(context.source.registry, registry);
       assert.equal(context.block.hash, safeHash);
-      return { namespaceAuthorizationHash: state.namespaceHash, validUntil: state.externalNamespaceValidUntil,
-        finish: async () => { checks.push('namespace'); } };
+      return {
+        namespaceAuthorizationHash: state.namespaceHash, validUntil: state.externalNamespaceValidUntil,
+        finish: async () => { checks.push('namespace'); },
+      };
     },
     async verifyScope(context) {
       assert.deepEqual(context.authorization, authorization);
-      return { evidenceHash: state.externalScopeEvidence, validUntil: state.externalScopeValidUntil,
-        finish: async () => { checks.push('scope'); } };
+      return {
+        evidenceHash: state.externalScopeEvidence, validUntil: state.externalScopeValidUntil,
+        finish: async () => { checks.push('scope'); },
+      };
     },
   };
   let original: Awaited<ReturnType<typeof originalClaim>> | undefined;
@@ -117,22 +146,32 @@ async function fixture(t: TestContext) {
       case 'paymentToken': return result(paymentToken);
       case 'authority':
         assert.deepEqual(call.args, [namespaceId]);
-        return result(authority);
+        return result(currentAuthority());
       case 'scope':
         assert.deepEqual(call.args, [namespaceId, authorization.communityId]);
-        return result({ submitter: localSubmitter.address, totalClaimLimit: 5n, totalClaims: 1n, revision: 3n,
-          enabled: state.scopeEnabled, authorizationHash: scopeHash, namespaceAuthorizationHash: authority.authorizationHash,
-          namespaceAuthorizationRevision: authority.revision, observedAt: 950n, validUntil: state.scopeValidUntil });
+        return result({
+          submitter: localSubmitter.address, grantSigner, totalClaimLimit: 5n, totalClaims: 1n, revision: 3n,
+          enabled: state.scopeEnabled, authorizationHash: scopeHash,
+          namespaceAuthorizationHash: baseAuthority.authorizationHash,
+          namespaceAuthorizationRevision: baseAuthority.revision,
+        });
       case 'policy':
         assert.deepEqual(call.args, [namespaceId]);
-        return result({ grantSigner, annualRenewalPrice: 10n, totalClaimLimit: 10n, totalClaims: 2n,
-          revision: 5n, configured: true });
+        return result({
+          annualRenewalPrice: 10n, totalClaimLimit: 10n, totalClaims: 2n,
+          revision: 5n, minFreeLabelLength: 8, configured: true,
+        });
       case 'quote':
         assert.deepEqual(call.args, [namespaceId, authorization.communityId, label]);
-        return result({ authorityRevision: authority.revision, policyRevision: 5n, scopeRevision: 3n,
-          scopeAuthorizationHash: scopeHash, scopeValidUntil: state.scopeValidUntil, generation: 1n, status: 0,
-          reservedFor: '0x0000000000000000000000000000000000000000', initialPrice: 0n, issuanceEnabled: true,
-          namespaceClaimsRemaining: 8n, scopeClaimsRemaining: 4n, renewalToken: paymentToken, annualRenewalPrice: 10n });
+        return result({
+          authorityRevision: baseAuthority.revision, policyRevision: 5n, scopeRevision: 3n,
+          generation: 1n, status: 0,
+          reservedFor: '0x0000000000000000000000000000000000000000', initialPrice: 0n, paidPrice: (1n << 256n) - 1n,
+          renewalToken: paymentToken, annualRenewalPrice: 10n,
+          namespaceClaimsRemaining: 8n, scopeClaimsRemaining: 4n, minFreeLabelLength: 8,
+          issuanceEnabled: true, salesEnabled: false,
+          scopeAuthorizationHash: scopeHash, authorityValidUntil: state.authorityValidUntil,
+        });
       case 'scopeAuthorizationHash':
         assert.deepEqual(call.args, [authorization]);
         return result(scopeHash);
@@ -140,7 +179,8 @@ async function fixture(t: TestContext) {
       case 'effectiveOwner': return result(holder);
       case 'expiresAt': return result(state.expiry);
       case 'namespaceOf': return result(namespaceId);
-      case 'record': return result(call.args?.[1] === dnsKey('', RRTYPE.A)
+      case 'recordVersion': return result(state.recordVersion);
+      case 'record': return result(state.hasARecord && call.args?.[1] === dnsKey('', RRTYPE.A)
         ? encodeRRset({ ttl: 3600, rdatas: [encodeA('192.0.2.10')] }) : '0x');
       case 'claimReceipt':
         assert.deepEqual(call.args, [authorization.communityId, requestId]);
@@ -159,17 +199,21 @@ async function fixture(t: TestContext) {
     const op = original.prepared;
     const entry = abi.find(item => item.type === 'event' && item.name === 'FreeNameClaimed');
     assert.ok(entry?.type === 'event');
-    return { ...txStub(relayHash, claimBlockHash, 20n), transactionHash: relayHash, logIndex: '0x0', removed: false,
-      address: registry, topics: encodeEventTopics({ abi, eventName: 'FreeNameClaimed',
-        args: { namespaceId, communityId: authorization.communityId, requestId } }),
+    return {
+      ...txStub(relayHash, claimBlockHash, 20n), transactionHash: relayHash, logIndex: '0x0', removed: false,
+      address: registry, topics: encodeEventTopics({
+        abi, eventName: 'FreeNameClaimed',
+        args: { namespaceId, communityId: authorization.communityId, requestId },
+      }),
       data: encodeAbiParameters(entry.inputs.filter(input => !input.indexed), [
         state.wrongEvent ? h('f') : op.requestHash, nameKey, label, tokenId, 1n, recipient,
         1020n + 365n * 86400n, op.annualRenewalPrice,
-      ]) };
+      ]),
+    };
   }
   function rpc(method: string, args: unknown[]) {
     switch (method) {
-      case 'eth_chainId': return toHex(chainId);
+      case 'eth_chainId': return toHex(overrideChainId);
       case 'eth_getBlockByNumber':
         switch (args[0]) {
           case 'safe': return block(30n, safeHash, state.safeTimestamp);
@@ -193,16 +237,22 @@ async function fixture(t: TestContext) {
       }
       case 'eth_getTransactionByHash':
         assert.deepEqual(args, [deployment.transactionHash]);
-        return { ...txStub(deployment.transactionHash, deployment.blockHash, 5n), input: state.deploymentInput,
-          from: deployer, nonce: '0x5', to: null, value: '0x0', type: '0x0' };
+        return {
+          ...txStub(deployment.transactionHash, deployment.blockHash, 5n), input: state.deploymentInput,
+          from: deployer, nonce: '0x5', to: null, value: '0x0', type: '0x0',
+        };
       case 'eth_getTransactionReceipt':
         if (args[0] === deployment.transactionHash) {
-          return { ...txStub(deployment.transactionHash, deployment.blockHash, 5n),
-            transactionHash: deployment.transactionHash, contractAddress: registry, logs: [], status: '0x1' };
+          return {
+            ...txStub(deployment.transactionHash, deployment.blockHash, 5n),
+            transactionHash: deployment.transactionHash, contractAddress: registry, logs: [], status: '0x1',
+          };
         }
         assert.deepEqual(args, [relayHash]);
-        return { ...txStub(relayHash, claimBlockHash, 20n), transactionHash: relayHash, contractAddress: null,
-          logs: state.receiptLogPresent ? [event()] : [], status: state.receiptsSucceeded ? '0x1' : '0x0' };
+        return {
+          ...txStub(relayHash, claimBlockHash, 20n), transactionHash: relayHash, contractAddress: null,
+          logs: state.receiptLogPresent ? [event()] : [], status: state.receiptsSucceeded ? '0x1' : '0x0',
+        };
       case 'eth_getLogs':
         assert.deepEqual(args, [{ address: registry, blockHash: claimBlockHash, topics: event().topics }]);
         return [event()];
@@ -232,14 +282,18 @@ async function fixture(t: TestContext) {
   async function originalClaim() {
     const checked = await quote();
     const prepared = prepareSharedClaimV4(abi, checked.preparationSource, checked.snapshot, checked.authorization,
-      { requestId, label, recipient }, checked.observedAt, timing);
+      { requestId, label, recipient }, checked.observedAt, timing, checked.externalScopeValidUntil);
     // A disposable fixture key signs bytes locally so relay recovery checks the real signed hash.
-    const data = encodeFunctionData({ abi, functionName: 'claimFreeName', args: [prepared.claim, '0x12', '0x34'] });
-    const raw = await localSubmitter.signTransaction({ chainId, to: registry, nonce: 7, gas: 100000n,
-      maxFeePerGas: 2n, maxPriorityFeePerGas: 1n, data });
+    const data = encodeFunctionData({ abi, functionName: 'claimFreeName', args: [prepared.claim, '0x12'] });
+    const raw = await localSubmitter.signTransaction({
+      chainId: overrideChainId, to: registry, nonce: 7, gas: 100000n,
+      maxFeePerGas: 2n, maxPriorityFeePerGas: 1n, data,
+    });
     assertEip1559(raw);
-    return { selectionSha256: checked.selectionSha256, prepared,
-      signed: { route: 'direct' as const, raw, hash: keccak256(raw), sender: localSubmitter.address, nonce: 7 } };
+    return {
+      selectionSha256: checked.selectionSha256, prepared,
+      signed: { route: 'direct' as const, raw, hash: keccak256(raw), sender: localSubmitter.address, nonce: 7 },
+    };
   }
   const arrangeRecovery = async (consumed = true) => {
     original = await originalClaim();
@@ -262,7 +316,7 @@ function assertEip1559(raw: Hex): asserts raw is `0x02${string}` {
 
 const authorizeFixture = async () => {};
 
-test('V4 source verifies the exact selected profile, deployment calldata and compiled runtime', async t => {
+test('V4 source verifies exact selected profile, MegaETH mainnet 4326, calldata and compiled runtime', async t => {
   const f = await fixture(t);
   const checked = await verifySharedSourceV4(f.options());
   assert.equal(checked.source.registry, registry);
@@ -276,6 +330,11 @@ test('V4 source verifies the exact selected profile, deployment calldata and com
   await assert.rejects(verifySharedSourceV4(f.options()), /code_mismatch.*immutable/);
   f.state.code = deployedCode(registry, true);
   await assert.rejects(verifySharedSourceV4(f.options()), /code_mismatch.*outside/);
+
+  // MegaETH mainnet chainId 4326 is accepted by the same source verifier.
+  const mainnet = await fixture(t, 4326);
+  const mainnetChecked = await verifySharedSourceV4(mainnet.options());
+  assert.equal(mainnetChecked.source.chainId, 4326);
 });
 
 test('V4 quote binds both proof ports, counters and preparation to one canonical safe block', async t => {
@@ -284,10 +343,11 @@ test('V4 quote binds both proof ports, counters and preparation to one canonical
   assert.equal(q.snapshot.block.hash, safeHash);
   assert.equal(q.snapshot.block.tag, 'safe');
   assert.equal(q.snapshot.quote.scopeClaimsRemaining, 4n);
+  assert.equal(q.snapshot.scope.grantSigner, grantSigner);
   assert.equal(q.selectionSha256, f.options().expectedSourceSha256);
   const prepared = prepareSharedClaimV4(abi, q.preparationSource, q.snapshot, q.authorization,
-    { requestId, label, recipient }, q.observedAt, timing);
-  assert.equal(prepared.claim.deadline, 1499n);
+    { requestId, label, recipient }, q.observedAt, timing, q.externalScopeValidUntil);
+  assert.equal(prepared.claim.deadline, 1549n);
   assert.deepEqual(f.checks, ['scope', 'namespace']);
   f.state.externalScopeEvidence = h('f');
   await assert.rejects(f.quote(), /source_mismatch.*scope proof/);
@@ -296,24 +356,26 @@ test('V4 quote binds both proof ports, counters and preparation to one canonical
   await assert.rejects(f.quote(), /authority_stale/);
 });
 
-test('V4 quote fails closed for scope expiry, namespace epoch mismatch and a late reorg', async t => {
+test('V4 quote fails closed for lapsed attestation, namespace epoch mismatch and late reorg', async t => {
   const f = await fixture(t);
-  f.state.scopeValidUntil = f.state.now;
+  f.state.authorityValidUntil = f.state.now;
   await assert.rejects(f.quote(), /authority_stale/);
-  f.state.scopeValidUntil = 1500n;
+  f.state.authorityValidUntil = baseAuthority.validUntil;
   f.state.namespaceHash = h('f');
   await assert.rejects(f.quote(), /namespace_mismatch/);
-  f.state.namespaceHash = authority.authorizationHash;
+  f.state.namespaceHash = baseAuthority.authorizationHash;
   const options = f.options();
-  f.state.scopeValidUntil = 1080n;
-  await assert.rejects(quoteScopeClaim(options, { tld, label, authorization }, { ...f.proofs,
+  f.state.externalScopeValidUntil = 1080n;
+  await assert.rejects(quoteScopeClaim(options, { tld, label, authorization }, {
+    ...f.proofs,
     async verifyScope(context) {
       const proof = await f.proofs.verifyScope(context);
       return { ...proof, finish: async () => { f.state.now = 1080n; } };
     },
   }), /authority_stale/);
-  f.state.scopeValidUntil = 1500n;
-  await assert.rejects(quoteScopeClaim(options, { tld, label, authorization }, { ...f.proofs,
+  f.state.externalScopeValidUntil = 1550n;
+  await assert.rejects(quoteScopeClaim(options, { tld, label, authorization }, {
+    ...f.proofs,
     async verifyScope(context) {
       const proof = await f.proofs.verifyScope(context);
       return { ...proof, finish: async () => { f.state.safeHashRecheck = h('f'); } };
@@ -321,16 +383,43 @@ test('V4 quote fails closed for scope expiry, namespace epoch mismatch and a lat
   }), /source_unconfirmed/);
 });
 
-test('V4 holder resolves without an issuance scope, with a TTL capped by the earliest proof or name expiry', async t => {
+test('V4 resolution succeeds across lapsed attestation and disabled issuance while refusing stale external proof or changed delegation', async t => {
   const f = await fixture(t);
+  // Lapsed on-chain attestation & disabled issuance & revoked scope:
+  // issuance preflight refuses, but active-name resolution succeeds!
+  f.state.authorityValidUntil = 999n;
+  f.state.authorityIssuanceEnabled = false;
   f.state.scopeEnabled = false;
   f.state.externalNamespaceValidUntil = 1100n;
+  await assert.rejects(f.quote(), /authority_stale/);
+
   const result = await resolveSharedNameV4(f.options(), { name: 'MEMBER001.testtld.', dnsTypes: ['A'] }, f.proofs);
   assert.equal(result.token.holder, holder);
+  assert.equal(result.token.recordVersion, 0n);
   assert.equal(result.usableUntil, 1100n);
   assert.deepEqual(result.records.dns.A, { ttl: 95, values: ['192.0.2.10'] });
   assert.ok(!f.calls.includes('scope'));
   assert.deepEqual(f.checks, ['namespace']);
+
+  // After a transfer advances recordVersion and clears records, resolver reports empty records and new version.
+  f.state.recordVersion = 1n;
+  f.state.hasARecord = false;
+  const afterTransfer = await resolveSharedNameV4(f.options(), { name: 'member001.testtld', dnsTypes: ['A'] }, f.proofs);
+  assert.equal(afterTransfer.token.recordVersion, 1n);
+  assert.equal(afterTransfer.records.dns.A, undefined);
+
+  // Changed external HNS delegation refuses resolution.
+  f.state.namespaceHash = h('f');
+  await assert.rejects(resolveSharedNameV4(f.options(), { name: 'member001.testtld', dnsTypes: ['A'] }, f.proofs),
+    /namespace_mismatch/);
+  f.state.namespaceHash = baseAuthority.authorizationHash;
+
+  // Expired external HNS proof refuses resolution.
+  f.state.externalNamespaceValidUntil = f.state.now;
+  await assert.rejects(resolveSharedNameV4(f.options(), { name: 'member001.testtld', dnsTypes: ['A'] }, f.proofs),
+    /authority_stale/);
+  f.state.externalNamespaceValidUntil = 1100n;
+
   await assert.rejects(resolveSharedNameV4(f.options(), { name: 'members.' + '\u212a' + 'ey' }, f.proofs), /label_invalid/);
 });
 
@@ -338,7 +427,6 @@ test('V4 recovery accepts an exact consumed claim from a different relay without
   const f = await fixture(t);
   const original = await f.arrangeRecovery();
   const r = await reconcileSharedClaimV4(f.options(), original, async approved => {
-    // The authorization callback receives an isolated copy of the saved request.
     approved.selectionSha256 = '0'.repeat(64);
   });
   assert.equal(r.state, 'consumed');
@@ -357,10 +445,14 @@ test('V4 recovery rejects a different original, different event, missing receipt
   const f = await fixture(t);
   const original = await f.arrangeRecovery();
   const recover = () => reconcileSharedClaimV4(f.options(), original, authorizeFixture);
-  await assert.rejects(reconcileSharedClaimV4(f.options(), { ...original,
-    signed: { ...original.signed, hash: relayHash } }, authorizeFixture), /digest_mismatch/);
-  await assert.rejects(reconcileSharedClaimV4(f.options(), { ...original,
-    selectionSha256: '0'.repeat(64) }, authorizeFixture), /source_mismatch/);
+  await assert.rejects(reconcileSharedClaimV4(f.options(), {
+    ...original,
+    signed: { ...original.signed, hash: relayHash },
+  }, authorizeFixture), /digest_mismatch/);
+  await assert.rejects(reconcileSharedClaimV4(f.options(), {
+    ...original,
+    selectionSha256: '0'.repeat(64),
+  }, authorizeFixture), /source_mismatch/);
   f.state.wrongEvent = true;
   await assert.rejects(recover(), /receipt_mismatch/);
   f.state.wrongEvent = false;
@@ -397,22 +489,34 @@ test('V4 recovery refuses an outer transaction without its selected gateway veri
   const original = await f.arrangeRecovery();
   const gatewayAddress = '0x9999999999999999999999999999999999999999';
   const outerData = '0x1234';
-  const raw = await localSubmitter.signTransaction({ chainId, to: gatewayAddress, nonce: 7, gas: 100000n,
-    maxFeePerGas: 2n, maxPriorityFeePerGas: 1n, data: outerData });
+  const raw = await localSubmitter.signTransaction({
+    chainId, to: gatewayAddress, nonce: 7, gas: 100000n,
+    maxFeePerGas: 2n, maxPriorityFeePerGas: 1n, data: outerData,
+  });
   assertEip1559(raw);
   const gatewaySelectionSha256 = 'a'.repeat(64);
-  const gateway = { ...original, signed: { ...original.signed, route: 'gateway' as const,
-    gatewaySelectionSha256, raw, hash: keccak256(raw) } };
-  await assert.rejects(reconcileSharedClaimV4(f.options(), { ...gateway,
-    signed: { ...gateway.signed, gatewaySelectionSha256: '' } }, authorizeFixture), /source_mismatch.*gateway/);
+  const gateway = {
+    ...original, signed: {
+      ...original.signed, route: 'gateway' as const,
+      gatewaySelectionSha256, raw, hash: keccak256(raw),
+    },
+  };
+  await assert.rejects(reconcileSharedClaimV4(f.options(), {
+    ...gateway,
+    signed: { ...gateway.signed, gatewaySelectionSha256: '' },
+  }, authorizeFixture), /source_mismatch.*gateway/);
   await assert.rejects(reconcileSharedClaimV4(f.options(), gateway, authorizeFixture), /gateway_verifier_required/);
-  await assert.rejects(reconcileSharedClaimV4(f.options(), { ...gateway,
-    signed: { ...gateway.signed, route: 'direct' } }, authorizeFixture), /digest_mismatch.*direct/);
+  await assert.rejects(reconcileSharedClaimV4(f.options(), {
+    ...gateway,
+    signed: { ...gateway.signed, route: 'direct' },
+  }, authorizeFixture), /digest_mismatch.*direct/);
   assert.ok(!f.calls.includes('claimReceipt'));
   await assert.rejects(reconcileSharedClaimV4(f.options(), gateway, authorizeFixture, {
     async verifyOriginalGatewayCall() {
-      return encodeFunctionData({ abi, functionName: 'claimFreeName',
-        args: [{ ...original.prepared.claim, label: 'member002' }, '0x12', '0x34'] });
+      return encodeFunctionData({
+        abi, functionName: 'claimFreeName',
+        args: [{ ...original.prepared.claim, label: 'member002' }, '0x12'],
+      });
     },
   }), /digest_mismatch.*calldata/);
   const r = await reconcileSharedClaimV4(f.options(), gateway, authorizeFixture, {
@@ -423,7 +527,7 @@ test('V4 recovery refuses an outer transaction without its selected gateway veri
       assert.equal(input.data, outerData);
       assert.equal(input.target, gatewayAddress);
       assert.equal(input.original.signed?.raw, raw);
-      return encodeFunctionData({ abi, functionName: 'claimFreeName', args: [original.prepared.claim, '0x12', '0x34'] });
+      return encodeFunctionData({ abi, functionName: 'claimFreeName', args: [original.prepared.claim, '0x12'] });
     },
   });
   assert.equal(r.state, 'consumed');
