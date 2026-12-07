@@ -21,7 +21,7 @@ library SharedNameMetadataV4 {
         string memory statusText = _statusText(state);
         string memory image = string.concat(
             "data:image/svg+xml;base64,",
-            Base64.encode(bytes(_svg(fullName, statusText, state, _formatUtcDate(expiry))))
+            Base64.encode(bytes(_svg(label, tld, fullName, statusText, state, _formatUtcDate(expiry))))
         );
         string memory attrs = _attributes(tld, label, statusText, expiry, generation);
         string memory json = string.concat(
@@ -61,13 +61,15 @@ library SharedNameMetadataV4 {
     }
 
     function _svg(
+        string memory label,
+        string memory tld,
         string memory fullName,
         string memory statusText,
         ISharedNameRegistryV4.Status state,
         string memory dateText
     ) private pure returns (string memory) {
-        string memory fontSize = _fontSize(bytes(fullName).length);
         string memory accent = _statusColor(state);
+        string memory nameMarkup = _nameMarkup(label, tld, fullName);
         return string.concat(
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" width="600" height="600">',
             '<rect width="600" height="600" rx="28" fill="#0b0d12"/>',
@@ -78,22 +80,56 @@ library SharedNameMetadataV4 {
             '" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="18">',
             statusText,
             "</text>",
-            '<text x="300" y="312" text-anchor="middle" fill="#f0f6fc" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="',
-            fontSize,
-            '" font-weight="700">',
-            fullName,
-            "</text>",
+            nameMarkup,
             '<text x="300" y="536" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="18">Expires ',
             dateText,
             "</text></svg>"
         );
     }
 
-    function _fontSize(uint256 len) private pure returns (string memory) {
-        if (len <= 16) return "44";
-        if (len <= 28) return "30";
-        if (len <= 44) return "20";
-        return "14";
+    /// @dev Fits any valid canonical name (up to 63-byte label + "." + 63-byte TLD)
+    /// inside the 504 px inner width of the 600 px viewBox without clipping.
+    function _nameMarkup(string memory label, string memory tld, string memory fullName)
+        private
+        pure
+        returns (string memory)
+    {
+        uint256 fullLen = bytes(fullName).length;
+        if (fullLen <= 28) {
+            return string.concat(
+                '<text x="300" y="312" text-anchor="middle" fill="#f0f6fc" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="',
+                _singleLineFontSize(fullLen),
+                '" font-weight="700">',
+                fullName,
+                "</text>"
+            );
+        }
+        string memory dotTld = string.concat(".", tld);
+        return string.concat(
+            '<text x="300" y="292" text-anchor="middle" fill="#f0f6fc" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="',
+            _splitLineFontSize(bytes(label).length),
+            '" font-weight="700">',
+            label,
+            '</text><text x="300" y="336" text-anchor="middle" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="',
+            _splitLineFontSize(bytes(dotTld).length),
+            '" font-weight="700">',
+            dotTld,
+            "</text>"
+        );
+    }
+
+    function _singleLineFontSize(uint256 len) private pure returns (string memory) {
+        if (len <= 14) return "42";
+        if (len <= 22) return "30";
+        return "24";
+    }
+
+    function _splitLineFontSize(uint256 len) private pure returns (string memory) {
+        if (len <= 16) return "36";
+        if (len <= 24) return "26";
+        if (len <= 36) return "18";
+        if (len <= 48) return "14";
+        return "11";
     }
 
     function _statusText(ISharedNameRegistryV4.Status state) private pure returns (string memory) {
@@ -109,7 +145,7 @@ library SharedNameMetadataV4 {
         return "#f85149";
     }
 
-    /// @dev Civil-from-days calendar conversion (Howard Hinnant algorithm) to `YYYY-MM-DD UTC`.
+    /// @dev Civil-from-days proleptic Gregorian calendar conversion to `YYYY-MM-DD UTC`.
     function _formatUtcDate(uint64 timestamp) private pure returns (string memory) {
         uint256 z = uint256(timestamp) / 86400 + 719468;
         uint256 era = z / 146097;

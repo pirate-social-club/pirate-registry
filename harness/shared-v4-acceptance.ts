@@ -9,7 +9,7 @@ import { createServer } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   createPublicClient, createTestClient, createWalletClient, defineChain, encodeFunctionData, http, keccak256,
-  stringToHex, type Abi, type Hex,
+  parseEventLogs, stringToHex, type Abi, type Hex,
 } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
 import { dnsKey, encodeA, encodeRRset, RRTYPE, textKey } from '../packages/resolver/src/encoding.ts';
@@ -239,8 +239,9 @@ async function main() {
       const quoted = await quoteScopeClaim(opts, { tld, label, authorization: scopeAuth },
         makeProofs(authHash, extUntil, scopeAuth.evidenceHash));
       assert.equal(quoted.snapshot.label, label);
+      const swappedLabel = label.length < 63 ? `${label}x` : `${label.slice(0, -1)}${label.endsWith('z') ? 'y' : 'z'}`;
       assert.throws(() => prepareSharedClaimV4(v4Artifact.abi, quoted.preparationSource, quoted.snapshot,
-        quoted.authorization, { requestId: keccak256(stringToHex(`${reqTag}-swap`)), label: `${label}x`, recipient },
+        quoted.authorization, { requestId: keccak256(stringToHex(`${reqTag}-swap`)), label: swappedLabel, recipient },
         quoted.observedAt, timing), /v4_label_mismatch/);
       const prepared = prepareSharedClaimV4(v4Artifact.abi, quoted.preparationSource, quoted.snapshot,
         quoted.authorization, { requestId: keccak256(stringToHex(reqTag)), label, recipient },
@@ -321,8 +322,16 @@ async function main() {
     await expectRegRevert(9, 'register', [
       clubNs, 'rock', 1, buyer.address, 50_000_000n, launchRenewalPrice, (await currentNow()) + 600n,
     ]);
-    // Existing holder of flagship.club still renews cheaply at locked $0.10/yr!
-    await writeReg(9, 'renew', [flagshipId, 1, launchRenewalPrice, (await currentNow()) + 600n]);
+    // Existing holder of flagship.club still renews cheaply at locked $0.10/yr and emits ERC-4906 MetadataUpdate!
+    assert.equal(await publicClient.readContract({
+      address: registry, abi: v4Artifact.abi, functionName: 'supportsInterface', args: ['0x49064906'],
+    }), true);
+    const renewReceipt = await writeReg(9, 'renew', [flagshipId, 1, launchRenewalPrice, (await currentNow()) + 600n]);
+    const metaUpdates = parseEventLogs({
+      abi: v4Artifact.abi, eventName: 'MetadataUpdate', logs: renewReceipt.logs, strict: true,
+    }) as { args: { _tokenId: bigint } }[];
+    assert.equal(metaUpdates.length, 1);
+    assert.equal(metaUpdates[0].args._tokenId, flagshipId);
     await writeReg(7, 'setAnnualRenewalPrice', [clubNs, launchRenewalPrice]);
 
     const decodeTokenUri = async (tokenId: bigint) => {
@@ -355,6 +364,35 @@ async function main() {
     const paidCard = await decodeTokenUri(flagshipId);
     assert.equal(paidCard.metadata.name, 'flagship.club');
     assert.ok(paidCard.svg.includes('flagship.club'));
+
+    // Maximum-length valid name (63-char label + "." + 63-char TLD = 127 chars):
+    // full JSON name preserved and SVG splits across two 11px lines fitting inside the 600px viewBox.
+    const maxTld = 't01234567890123456789012345678901234567890123456789012345678901';
+    const maxLabel = 'l01234567890123456789012345678901234567890123456789012345678901';
+    const maxNs = sharedNamespaceIdFor(maxTld);
+    const maxAuthHash = keccak256(stringToHex('hns-max-auth-1'));
+    const maxNow = await currentNow();
+    await writeReg(0, 'registerNamespace', [
+      maxTld, false, admin.address, treasury.address, 10_000, 14n * 86400n, launchRenewalPrice,
+    ]);
+    await writeReg(0, 'attestNamespace', [
+      maxNs, maxAuthHash, keccak256(stringToHex('max-evidence-1')), maxNow, maxNow + 86400n, true, ZERO_DIGEST,
+    ]);
+    await writeReg(0, 'configurePolicy', [maxNs, 10n, 8]);
+    const maxScopeAuth: ScopeAuthorizationV4 = {
+      namespaceId: maxNs, communityId: platformCommunity,
+      installationId: keccak256(stringToHex('max-installation')),
+      controller: admin.address, namespaceAuthorizationHash: maxAuthHash,
+      namespaceAuthorizationRevision: 1n, evidenceHash: keccak256(stringToHex('max-scope-evidence-1')),
+    };
+    await writeReg(0, 'authorizeScope', [maxScopeAuth, submitter.address, grantSigner.address, 10n, 0n]);
+    await settle();
+    const maxId = await claimViaPlatform(maxTld, maxScopeAuth, maxAuthHash, maxLabel, memberA.address, 'req-max');
+    const maxCard = await decodeTokenUri(maxId);
+    assert.equal(maxCard.metadata.name, `${maxLabel}.${maxTld}`);
+    assert.equal(maxCard.metadata.name.length, 127);
+    assert.ok(maxCard.svg.includes(`font-size="11" font-weight="700">${maxLabel}</text>`));
+    assert.ok(maxCard.svg.includes(`font-size="11" font-weight="700">.${maxTld}</text>`));
 
     // Marketplace operator approval & transfer on both a free .pirate name (single approve)
     // and a paid .club name (setApprovalForAll) clears records and manager.

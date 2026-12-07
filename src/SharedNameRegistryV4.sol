@@ -2,6 +2,8 @@
 pragma solidity 0.8.30;
 
 import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
+import {IERC165} from "@openzeppelin/contracts/interfaces/IERC165.sol";
+import {IERC4906} from "@openzeppelin/contracts/interfaces/IERC4906.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
@@ -14,8 +16,10 @@ import {ISharedNameRegistryV4} from "./interfaces/ISharedNameRegistryV4.sol";
 /// @notice Immutable MegaETH shared registry. See docs/shared-name-scope-v4.md.
 /// Sale policy and pull-withdrawal properties derive from this repository's
 /// protocol-2 SLDRegistry; its deployed source and terms remain unchanged.
-contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, ISharedNameRegistryV4 {
+contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransient, ISharedNameRegistryV4 {
     using SafeERC20 for IERC20;
+
+    bytes4 private constant ERC4906_INTERFACE_ID = bytes4(0x49064906);
 
     uint16 public constant override PROTOCOL_VERSION = 4;
     uint256 public constant YEAR = 365 days;
@@ -122,6 +126,10 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         return SharedNameMetadataV4.render(
             _labels[tokenId], _authorities[t.namespaceId].tld, t.generation, t.expiry, _status(tokenId)
         );
+    }
+
+    function supportsInterface(bytes4 interfaceId) public view override(ERC721, IERC165) returns (bool) {
+        return interfaceId == ERC4906_INTERFACE_ID || super.supportsInterface(interfaceId);
     }
 
     function eip712Domain()
@@ -751,6 +759,7 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         t.expiry = uint64(expiry);
         if (cost != 0) _creditRevenue(t.namespaceId, cost);
         emit Renewed(tokenId, uint64(expiry), msg.sender, cost);
+        emit MetadataUpdate(tokenId);
         if (cost != 0) IERC20(paymentToken).safeTransferFrom(msg.sender, address(this), cost);
     }
 

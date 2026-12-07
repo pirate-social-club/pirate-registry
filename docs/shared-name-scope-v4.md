@@ -380,9 +380,9 @@ sale policy without adding a second sales contract:
 ## Marketplace interoperability and self-contained on-chain `tokenURI`
 
 Every issued name is a standard ERC-721 token supporting ERC-165 (`0x01ffc9a7`),
-ERC-721 (`0x80ac58cd`) and ERC-721 Metadata (`0x5b5e139f`). Two distinct sales
-mechanisms exist, with no custom exchange or order-matching contract in this
-repository:
+ERC-721 (`0x80ac58cd`), ERC-721 Metadata (`0x5b5e139f`) and ERC-4906
+(`0x49064906`). Two distinct sales mechanisms exist, with no custom exchange or
+order-matching contract in this repository:
 
 1. Ordinary registry primary purchase: a buyer calls `register` directly on
    `SharedNameRegistryV4` for an unregistered or `Released` label that has a
@@ -405,15 +405,25 @@ repository:
 a self-contained `data:application/json;base64,...` URI that requires no
 `.pirate` DNS resolution and no external HTTP server:
 
-* `name`: canonical full name `label.tld`.
+* `name`: canonical full name `label.tld` (always preserved in full even for
+  maximum 63+`.`+63 character names).
 * `description`: concise registration description naming `label.tld`.
-* `image`: self-contained `data:image/svg+xml;base64,...` card displaying the
-  full name `label.tld`, lifecycle status (`Active`, `Grace` or `Released`)
-  and UTC expiry date (`YYYY-MM-DD UTC`). Because labels and TLDs are restricted
-  to lowercase ASCII `[a-z0-9-]`, both JSON and SVG outputs are free of script
-  or markup injection.
+* `image`: self-contained `data:image/svg+xml;base64,...` 600x600 card
+  displaying the full name (`label.tld` on one line up to 28 characters, or
+  split across two centered lines `label` and `.tld` scaled down to 11 px for
+  up to 64 characters per line so maximum-length names never clip inside the
+  504 px inner width), lifecycle status (`Active`, `Grace` or `Released`) and
+  UTC expiry date (`YYYY-MM-DD UTC`). Because labels and TLDs are restricted to
+  lowercase ASCII `[a-z0-9-]`, both JSON and SVG outputs are free of script or
+  markup injection.
 * `attributes`: `TLD`, `Label`, `Status`, `Expires` (`display_type: "date"`,
   Unix timestamp seconds) and `Generation` (`display_type: "number"`).
+
+Metadata refresh signaling: successful `renew` emits ERC-4906
+`MetadataUpdate(tokenId)` so indexers and marketplaces refresh the updated
+expiry immediately. Because clock-only status transitions (`Active` to `Grace`
+to `Released`) occur without a transaction and cannot emit on-chain events,
+the absolute `Expires` timestamp remains authoritative.
 
 Qualification boundary: local tests and Anvil acceptance prove ERC-165,
 ERC-721, `tokenURI` JSON/SVG decoding, approvals, operator transfers,

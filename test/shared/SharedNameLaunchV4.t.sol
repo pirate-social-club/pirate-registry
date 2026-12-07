@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
+import {IERC4906} from "@openzeppelin/contracts/interfaces/IERC4906.sol";
 import {SharedNameRegistryV4} from "../../src/SharedNameRegistryV4.sol";
 import {ISharedNameRegistryV4 as IShared} from "../../src/interfaces/ISharedNameRegistryV4.sol";
 import {SharedNameRegistryV4TestBase} from "./SharedNameRegistryV4TestBase.sol";
@@ -823,10 +824,11 @@ contract SharedNameLaunchV4Test is SharedNameRegistryV4TestBase {
         address marketplaceOperator = makeAddr("marketplace-operator");
         address secondaryBuyer = makeAddr("secondary-buyer");
 
-        // ERC-165 / ERC-721 / IERC721Metadata interface surface.
+        // ERC-165 / ERC-721 / IERC721Metadata / ERC-4906 interface surface.
         assertTrue(registry.supportsInterface(0x01ffc9a7)); // ERC-165
         assertTrue(registry.supportsInterface(0x80ac58cd)); // ERC-721
         assertTrue(registry.supportsInterface(0x5b5e139f)); // IERC721Metadata
+        assertTrue(registry.supportsInterface(0x49064906)); // ERC-4906
         assertEq(registry.name(), "Pirate Shared Names");
         assertEq(registry.symbol(), "PSN");
 
@@ -1142,6 +1144,39 @@ contract SharedNameLaunchV4Test is SharedNameRegistryV4TestBase {
         assertEq(registry.ownerOf(gen2), memberB);
         assertEq(registry.lockedRenewalPrice(gen2), 250_000);
         assertEq(uint8(registry.status(gen1)), uint8(IShared.Status.Superseded));
+    }
+
+    function testERC4906MetadataUpdateOnRenewAndMaxLengthTokenURI() public {
+        string memory maxTld = "t01234567890123456789012345678901234567890123456789012345678901";
+        string memory maxLabel = "l01234567890123456789012345678901234567890123456789012345678901";
+        assertEq(bytes(maxTld).length, 63);
+        assertEq(bytes(maxLabel).length, 63);
+
+        bytes32 maxNs = _namespaceWith(maxTld, false, admin, treasury, 10_000, 14 days, 8);
+        uint256 maxId = _submit(_claimFor(maxNs, COMMUNITY, maxLabel, memberA));
+
+        string memory beforeUri = registry.tokenURI(maxId);
+        assertEq(_prefix(beforeUri, 29), "data:application/json;base64,");
+
+        // Renew emits ERC-4906 MetadataUpdate(maxId) and updates tokenURI expiry.
+        _fundBuyer(memberA, 1e6);
+        vm.expectEmit(false, false, false, true, address(registry));
+        emit IERC4906.MetadataUpdate(maxId);
+        vm.prank(memberA);
+        registry.renew(maxId, 1, RENEWAL_PRICE, vm.getBlockTimestamp());
+
+        string memory afterUri = registry.tokenURI(maxId);
+        assertEq(_prefix(afterUri, 29), "data:application/json;base64,");
+        assertNotEq(keccak256(bytes(beforeUri)), keccak256(bytes(afterUri)));
+
+        // Zero-cost renewal also emits ERC-4906 MetadataUpdate.
+        vm.prank(admin);
+        registry.setAnnualRenewalPrice(maxNs, 0);
+        uint256 freeRenewalId = _submit(_claimFor(maxNs, COMMUNITY, "ordinary8", memberB));
+        vm.expectEmit(false, false, false, true, address(registry));
+        emit IERC4906.MetadataUpdate(freeRenewalId);
+        vm.prank(memberB);
+        registry.renew(freeRenewalId, 1, 0, vm.getBlockTimestamp());
     }
 
     function _prefix(string memory value, uint256 len) private pure returns (string memory) {

@@ -773,6 +773,7 @@ contract SharedNameScopeValidityV4Test is SharedNameRegistryV4TestBase {
         assertEq(registry.symbol(), "PSN");
         assertTrue(registry.supportsInterface(0x80ac58cd));
         assertTrue(registry.supportsInterface(0x5b5e139f));
+        assertTrue(registry.supportsInterface(0x49064906));
         assertTrue(registry.supportsInterface(0x01ffc9a7));
         assertFalse(registry.supportsInterface(0xffffffff));
     }
