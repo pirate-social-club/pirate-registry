@@ -161,7 +161,7 @@ async function fixture(t: TestContext, overrideChainId: 31337 | 6343 | 4326 = 31
       case 'policy':
         assert.deepEqual(call.args, [namespaceId]);
         return result({
-          annualRenewalPrice: 10n, totalClaimLimit: 10n, totalClaims: 2n,
+          totalClaimLimit: 10n, totalClaims: 2n,
           revision: 5n, minFreeLabelLength: 8, configured: true,
         });
       case 'quote':

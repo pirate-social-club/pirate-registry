@@ -58,9 +58,10 @@ bytecode.
 Compiler settings remain pinned to `solc 0.8.30`, `evm_version = "cancun"`,
 `optimizer = true`, `optimizer_runs = 200`, `via_ir = false`,
 `bytecode_hash = "none"`, `cbor_metadata = false`, with Solar retained as a
-separate cross-compiler test profile. Fixed ERC-721 metadata (`"Pirate Shared
-Names"`, `"PSN"`, empty `tokenURI` for existing tokens) and fixed `eip712Domain`
-accessors remain unchanged.
+separate cross-compiler test profile. Fixed ERC-721 collection metadata
+(`"Pirate Shared Names"`, `"PSN"`) and fixed `eip712Domain` accessors remain
+unchanged, while `tokenURI(uint256 tokenId)` renders self-contained on-chain
+per-token JSON and SVG metadata as specified below.
 
 ## Roles and access boundaries
 
@@ -84,12 +85,13 @@ Four distinct roles exist; no role may escalate into another.
    or via `setNamespaceOperator`, automatically cleared to `address(0)` when
    an existing `authorizationHash` changes in `rebindNamespace`): may call
    `setLengthPrices`, `setPrice`, `setPremiumPrices`, `clearPremiumPrices`,
-   `setReservations`, `setSalesEnabled` and `setNamespacePayee` for its own
-   namespace only. Even Pirate `admin` must hold the namespace's `operator`
-   slot to call these functions (for `.pirate`, Pirate sets itself as
-   operator). A namespace operator cannot act on another namespace, touch any
-   existing holder, alter free-claim budgets or scopes, or call governance
-   functions.
+   `setReservations`, `setSalesEnabled`, `setNamespacePayee` and
+   `setAnnualRenewalPrice` for its own namespace only, without a Pirate admin
+   transaction. Even Pirate `admin` must hold the namespace's `operator` slot
+   to call these functions (for `.pirate`, Pirate sets itself as operator). A
+   namespace operator cannot act on another namespace, touch any existing
+   holder, alter free-claim budgets (`totalClaimLimit`, `minFreeLabelLength`)
+   or scopes, or call governance functions.
 4. Scope `submitter` and `grantSigner` (per-scope on `Scope`, both nonzero and
    strictly distinct): `grantSigner` signs `FreeClaim` EIP-712 grants for that
    scope and `submitter` broadcasts `claimFreeName`. Putting `grantSigner` on
@@ -101,13 +103,23 @@ Four distinct roles exist; no role may escalate into another.
 
 ## Namespace admission, authority epoch, rebinding and lapse recovery
 
-`registerNamespace(string tld, bool migrationRequired, address operator_, address payee_, uint16 pirateFeeBps_, uint64 maxAuthorityLifetime_)`
+`registerNamespace(string tld, bool migrationRequired, address operator_, address payee_, uint16 pirateFeeBps_, uint64 maxAuthorityLifetime_, uint256 initialAnnualRenewalPrice_)`
 registers a canonical TLD once, requiring `payee_ != address(0)`,
-`payee_ != address(this)`, `pirateFeeBps_ <= 10_000` and
-`0 < maxAuthorityLifetime_ <= MAX_AUTHORITY_LIFETIME` (`30 days`). It
-initializes `salesEnabled = false`, `opened = false` and `_lengthPrices` to
-`[NOT_FOR_SALE]` (`type(uint256).max`), so every label length starts closed to
-paid sales while remaining eligible for sponsored free claims once opened.
+`payee_ != address(this)`, `pirateFeeBps_ <= 10_000`,
+`0 < maxAuthorityLifetime_ <= MAX_AUTHORITY_LIFETIME` (`30 days`) and
+`initialAnnualRenewalPrice_ <= type(uint128).max`. It initializes
+`salesEnabled = false`, `opened = false`, `annualRenewalPrice = initialAnnualRenewalPrice_`
+and `_lengthPrices` to `[NOT_FOR_SALE]` (`type(uint256).max`), so every label
+length starts closed to paid sales while remaining eligible for sponsored free
+claims once opened.
+
+Launch default annual renewal rate: approximately `$0.10/year` in the
+configured dollar-denominated ERC-20 payment token's native units, computed by
+the off-chain admission/launch helper `launchDefaultAnnualRenewalPrice(tokenDecimals)`
+in `@pirate-registry/sdk/v4` (`10n ** BigInt(tokenDecimals - 1)`, for example
+`100_000` for 6-decimal USDC/USDM) with explicit token decimals and no on-chain
+USD oracle. The namespace operator may override `annualRenewalPrice` at any
+time for future registrations and claims via `setAnnualRenewalPrice`.
 
 `Authority` records `tld`, `authorizationHash`, `evidenceHash`, `observedAt`,
 `validUntil`, `maxAuthorityLifetime`, `revision`, `freshnessVersion`,
@@ -292,17 +304,28 @@ Operator policy setters (all `onlyOperator(namespaceId)`):
   registration on or off. Advances `p.revision++` once.
 * `setNamespacePayee(namespaceId, address newPayee)`: sets the namespace payee
   (`!= address(0)`, `!= address(this)`) for future sales and renewals only.
+* `setAnnualRenewalPrice(namespaceId, uint256 newAnnualRenewalPrice)`: sets
+  the namespace's single annual renewal rate (`<= type(uint128).max`) for all
+  newly issued free and paid names in this namespace, without needing a Pirate
+  admin transaction and without affecting any existing token's locked renewal
+  rate. Advances `p.revision++` once so pending free-claim grants cannot
+  silently bind to a changed renewal rate.
 
 The legacy single-label `setNamePolicy` setter is removed in favor of the
 three atomic batch setters above.
 
 Public paid registration:
 
-`register(bytes32 namespaceId, string calldata label, uint8 years_, address recipient, uint256 maxCost, uint256 deadline) external nonReentrant returns (uint256 tokenId)`
+`register(bytes32 namespaceId, string calldata label, uint8 years_, address recipient, uint256 maxCost, uint256 maxAnnualRenewalPrice, uint256 deadline) external nonReentrant returns (uint256 tokenId)`
 
 Any buyer calls `register` directly without a grant signer, submitter or
 community backend. Zero-price issuance is never performed through `register`;
-it goes exclusively through the scoped grant `claimFreeName`. Requirements:
+it goes exclusively through the scoped grant `claimFreeName`. One year
+(`years_ = 1`) is the initial user-facing term; paid registration includes the
+first year at the quoted one-time primary price (`primaryPrice`). If a buyer
+explicitly prepays extra years (`2 <= years_ <= MAX_PURCHASE_YEARS`), each
+extra year charges only the namespace's annual renewal rate:
+`cost = primaryPrice + (years_ - 1) * annualRenewalPrice`. Requirements:
 
 1. `block.timestamp <= deadline` (`DeadlinePassed()`).
 2. `1 <= years_ <= MAX_PURCHASE_YEARS` (5) (`InvalidYears()`).
@@ -311,30 +334,102 @@ it goes exclusively through the scoped grant `claimFreeName`. Requirements:
    `a.issuanceEnabled && block.timestamp < a.validUntil`
    (`AuthorityUnavailable()`), and `salesEnabled == true` (`SalesDisabled()`).
 5. Canonical label via `nameKeyFor(namespaceId, label)`. Paid registration is
-   governed by canonical label syntax (1 to 63 bytes) and price tiers /
-   premiums; `minFreeLabelLength` does not apply.
+   governed by canonical label syntax (1 to 63 bytes) and primary price tiers
+   / premiums; `minFreeLabelLength` does not apply.
 6. Label is unregistered (`previous == 0`) or its previous generation is
    `Status.Released` (`Unavailable()`), and `previous < type(uint64).max`.
 7. If reserved (`reservedFor != address(0)`), `recipient == reservedFor`
    (`Reserved(reservedFor)`). The payer (`msg.sender`) may be anyone.
-8. Annual price `price = _annualPriceFor(namespaceId, key, len)` satisfies
-   `price > 0 && price != NOT_FOR_SALE` (`NotForSale()`).
-9. `cost = price * years_` satisfies `cost <= maxCost`
-   (`CostAboveMax(cost, maxCost)`).
+8. One-time primary price `primaryPrice = _primaryPriceFor(namespaceId, key, len)`
+   satisfies `primaryPrice > 0 && primaryPrice != NOT_FOR_SALE` (`NotForSale()`).
+9. Accepted renewal rate `annualRenewalPrice = sc.annualRenewalPrice` satisfies
+   `annualRenewalPrice <= maxAnnualRenewalPrice`
+   (`RenewalPriceAboveMax(annualRenewalPrice, maxAnnualRenewalPrice)`), binding
+   the buyer's quoted renewal rate even if the operator reprices between quote
+   and mint.
+10. `cost = primaryPrice + uint256(years_ - 1) * annualRenewalPrice` satisfies
+    `cost <= maxCost` (`CostAboveMax(cost, maxCost)`).
 
 Before external token transfer or ERC-721 receiver callbacks, `register`
 writes the new generation state (`expiry = block.timestamp + years_ * YEAR`,
-`annualRenewalPrice = price`), credits the namespace revenue split, burns any
-`Released` previous generation, and emits `NameRegistered`. It then pulls
+`annualRenewalPrice = sc.annualRenewalPrice`), credits the namespace revenue
+split, burns any `Released` previous generation, and emits `NameRegistered`
+carrying both `primaryPrice`, `annualRenewalPrice` and `cost`. It then pulls
 `cost` via `SafeERC20.safeTransferFrom` and calls `_safeMint(recipient, tokenId)`.
+
+Both newly issued free names (`claimFreeName`) and newly issued paid names
+(`register`) lock the namespace's current `annualRenewalPrice` for that
+generation. That locked rate survives transfers and future operator changes to
+primary prices or `annualRenewalPrice`. Imported names (`importNames`) retain
+their explicit imported `annualRenewalPrice`. Existing lifecycle terms (1 to 5
+years per renewal, 10-year max remaining term, 30-day renewal-only grace then
+release for anyone under the current policy) remain unchanged.
+
+Discretionary primary pricing outside ordinary free 8+ claims uses the same
+sale policy without adding a second sales contract:
+
+* Short labels (for example 1 to 7 characters) are priced through the
+  namespace's length tiers (`setLengthPrices`) or per-label premiums
+  (`setPremiumPrices`) while ordinary 8+ length tiers remain `NOT_FOR_SALE`
+  and free-claimable through `claimFreeName`.
+* Specific 8+ character labels can carry discretionary primary prices via
+  `setPremiumPrices`, making those labels purchasable via `register` (once
+  `salesEnabled == true`) and ineligible for free `claimFreeName` (`NotFree()`),
+  while every other 8+ label remains free via scoped `claimFreeName`.
+
+## Marketplace interoperability and self-contained on-chain `tokenURI`
+
+Every issued name is a standard ERC-721 token supporting ERC-165 (`0x01ffc9a7`),
+ERC-721 (`0x80ac58cd`) and ERC-721 Metadata (`0x5b5e139f`). Two distinct sales
+mechanisms exist, with no custom exchange or order-matching contract in this
+repository:
+
+1. Ordinary registry primary purchase: a buyer calls `register` directly on
+   `SharedNameRegistryV4` for an unregistered or `Released` label that has a
+   positive price with `salesEnabled == true`. The registry mints a new
+   generation, locks its annual renewal price and splits proceeds between the
+   namespace payee and Pirate.
+2. Secondary or treasury marketplace listing: a holder or treasury that already
+   holds an `Active` name NFT lists it on an external MegaETH ERC-721
+   marketplace using standard ERC-721 `approve(operator, tokenId)` or
+   `setApprovalForAll(operator, true)`. When a buyer fills the listing on that
+   marketplace, the marketplace operator transfers the token via `transferFrom`
+   or `safeTransferFrom`. The registry enforces `Status.Active`, clears the
+   prior token approval (per OpenZeppelin ERC-721), clears `_managers[tokenId]`
+   and advances `_recordVersions[tokenId]` strictly before any receiver
+   callback, so the buyer receives a clean record slate. Listing an expired
+   (`Grace` or `Released`) token fails on transfer with `NotActive(tokenId)`.
+
+`tokenURI(uint256 tokenId)` requires an existing owned token (reverting
+`ERC721NonexistentToken` for unknown or burned/superseded tokens) and returns
+a self-contained `data:application/json;base64,...` URI that requires no
+`.pirate` DNS resolution and no external HTTP server:
+
+* `name`: canonical full name `label.tld`.
+* `description`: concise registration description naming `label.tld`.
+* `image`: self-contained `data:image/svg+xml;base64,...` card displaying the
+  full name `label.tld`, lifecycle status (`Active`, `Grace` or `Released`)
+  and UTC expiry date (`YYYY-MM-DD UTC`). Because labels and TLDs are restricted
+  to lowercase ASCII `[a-z0-9-]`, both JSON and SVG outputs are free of script
+  or markup injection.
+* `attributes`: `TLD`, `Label`, `Status`, `Expires` (`display_type: "date"`,
+  Unix timestamp seconds) and `Generation` (`display_type: "number"`).
+
+Qualification boundary: local tests and Anvil acceptance prove ERC-165,
+ERC-721, `tokenURI` JSON/SVG decoding, approvals, operator transfers,
+ownership/record reset, active/grace/released transfer boundaries and
+discretionary pricing locally. Live MegaETH marketplace indexing, live listing
+orders and actual member-wallet order signing are not performed by this
+repository's local suite.
 
 Storefront readback interface:
 
 * `quotePaid(bytes32 namespaceId, string calldata label, uint8 years_) external view returns (PaidQuote memory)`
-  returns `generation`, `status`, `reservedFor`, `paymentToken`, `annualPrice`,
-  `totalCost`, `pirateFeeBps`, `payee`, `authorityValidUntil` and
-  `purchasable` computed from the exact same availability, authority, sales
-  switch and positive-price rules as `register`.
+  returns `generation`, `status`, `reservedFor`, `paymentToken`, `primaryPrice`,
+  `annualRenewalPrice`, `totalCost`, `pirateFeeBps`, `payee`,
+  `authorityValidUntil` and `purchasable` computed from the exact same
+  availability, authority, sales switch, positive primary price and extra-year
+  renewal formula as `register`.
 * `saleConfig(namespaceId)`, `lengthPrices(namespaceId)`,
   `priceOf(namespaceId, label)`, `premiumPriceOf(namespaceId, label)`,
   `reservedFor(namespaceId, label)` and `available(namespaceId, label)` expose
@@ -375,10 +470,13 @@ recipient never blocks purchases, renewals or unrelated payees' withdrawals:
 
 ## Free claims without recipient signature and configurable minimum length
 
-`configurePolicy(bytes32 namespaceId, uint256 annualRenewalPrice, uint64 totalClaimLimit, uint8 minFreeLabelLength)`
-sets the per-namespace free-claim renewal price (`<= type(uint128).max`),
-lifetime claim limit (`>= totalClaims`) and minimum free label length
-(`1 <= minFreeLabelLength <= 63`; `8` for `.pirate`).
+`configurePolicy(bytes32 namespaceId, uint64 totalClaimLimit, uint8 minFreeLabelLength)`
+is admin-only and sets the per-namespace lifetime free-claim cap
+(`>= totalClaims`) and minimum free label length (`1 <= minFreeLabelLength <= 63`;
+`8` for `.pirate`). The namespace's `annualRenewalPrice` lives on `SaleConfig`
+(initialized at `registerNamespace` and updatable by the namespace `operator`
+via `setAnnualRenewalPrice`, which also increments `policy.revision` so pending
+free-claim grants cannot silently accept a changed renewal rate).
 
 Effective free-claim price (`_freeInitialPrice(namespaceId, key, len)`), used
 identically in `quote` and `claimFreeName`:

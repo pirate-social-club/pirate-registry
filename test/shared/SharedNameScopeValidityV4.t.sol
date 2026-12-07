@@ -275,7 +275,7 @@ contract SharedNameScopeValidityV4Test is SharedNameRegistryV4TestBase {
 
     function testNamespaceCapRemainsSharedAcrossAuthorizedCommunities() public {
         vm.prank(admin);
-        registry.configurePolicy(ns, RENEWAL_PRICE, 1, 8);
+        registry.configurePolicy(ns, 1, 8);
         _authorize(_authorization(ns, OTHER), 2);
         _issue("member001");
         IShared.FreeClaim memory c = _claimFor(ns, OTHER, "member002", holder);
@@ -739,7 +739,8 @@ contract SharedNameScopeValidityV4Test is SharedNameRegistryV4TestBase {
 
     function testNamespaceRefreshCannotInitializeOrBypassMigration() public {
         vm.prank(admin);
-        bytes32 pending = registry.registerNamespace("pendingtld", false, admin, treasury, 10_000, 1 days);
+        bytes32 pending =
+            registry.registerNamespace("pendingtld", false, admin, treasury, 10_000, 1 days, RENEWAL_PRICE);
         vm.expectRevert(IShared.AuthorityUnavailable.selector);
         vm.prank(refresher);
         registry.refreshNamespace(
@@ -776,14 +777,17 @@ contract SharedNameScopeValidityV4Test is SharedNameRegistryV4TestBase {
         assertFalse(registry.supportsInterface(0xffffffff));
     }
 
-    function testFixedTokenURIKeepsExistenceReleasedAndSupersededBehavior() public {
+    function testTokenURIKeepsExistenceReleasedAndSupersededBehavior() public {
         vm.expectRevert(abi.encodeWithSelector(IERC721Errors.ERC721NonexistentToken.selector, 0));
         registry.tokenURI(0);
         uint256 oldId = _issue("member001");
-        assertEq(registry.tokenURI(oldId), "");
+        string memory activeUri = registry.tokenURI(oldId);
+        assertTrue(bytes(activeUri).length > 29);
         vm.warp(uint256(registry.expiresAt(oldId)) + 30 days);
         assertEq(uint256(registry.status(oldId)), uint256(IShared.Status.Released));
-        assertEq(registry.tokenURI(oldId), "");
+        string memory releasedUri = registry.tokenURI(oldId);
+        assertTrue(bytes(releasedUri).length > 29);
+        assertNotEq(keccak256(bytes(activeUri)), keccak256(bytes(releasedUri)));
         vm.prank(refresher);
         registry.refreshNamespace(
             ns,
@@ -795,7 +799,7 @@ contract SharedNameScopeValidityV4Test is SharedNameRegistryV4TestBase {
             1
         );
         uint256 currentId = _issue("member001");
-        assertEq(registry.tokenURI(currentId), "");
+        assertTrue(bytes(registry.tokenURI(currentId)).length > 29);
         vm.expectRevert(abi.encodeWithSelector(IERC721Errors.ERC721NonexistentToken.selector, oldId));
         registry.tokenURI(oldId);
     }
@@ -836,7 +840,7 @@ contract SharedNameScopeValidityV4Test is SharedNameRegistryV4TestBase {
 
     function testLapsedAuthorityAndRevokedScopeDoNotBlockZeroPriceThirdPartyRenewalInGrace() public {
         vm.prank(admin);
-        registry.configurePolicy(ns, 0, 100, 8);
+        registry.setAnnualRenewalPrice(ns, 0);
         uint256 id = _issue("member001");
         vm.prank(admin);
         registry.revokeScope(ns, COMMUNITY, 1);

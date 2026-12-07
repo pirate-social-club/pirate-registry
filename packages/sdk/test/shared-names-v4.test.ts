@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { hashTypedData, isHex, keccak256, type Abi, type Hex } from 'viem';
 import {
+  launchDefaultAnnualRenewalPrice,
   prepareSharedClaimV4, scopeAuthorizationTypedDataV4, claimTypedDataV4,
   type ScopeAuthorizationV4, type SharedV4SourceSelection, type SharedV4QuoteSnapshot,
 } from '../src/shared-names-v4.ts';
@@ -68,6 +69,15 @@ function fixture() {
     prepareSharedClaimV4(abi, source, snapshot, authorization, input, now, timing);
   return { source, authorization, snapshot, input, timing, prepare };
 }
+
+test('launchDefaultAnnualRenewalPrice computes ~$0.10/year in explicit token decimals without an oracle', () => {
+  assert.equal(launchDefaultAnnualRenewalPrice(6), 100_000n);
+  assert.equal(launchDefaultAnnualRenewalPrice(18), 100_000_000_000_000_000n);
+  assert.equal(launchDefaultAnnualRenewalPrice(2), 10n);
+  for (const bad of [0, -1, 19, 1.5, NaN]) {
+    assert.throws(() => launchDefaultAnnualRenewalPrice(bad), /v4_token_decimals/);
+  }
+});
 
 test('V4 uses compiled fields, exact authorization and namespace/grant deadlines without recipient consent', () => {
   const f = fixture(), op = f.prepare();

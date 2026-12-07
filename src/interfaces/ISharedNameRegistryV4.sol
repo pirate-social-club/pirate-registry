@@ -29,12 +29,12 @@ interface ISharedNameRegistryV4 {
     struct SaleConfig {
         address operator;
         address payee;
+        uint256 annualRenewalPrice;
         uint16 pirateFeeBps;
         bool salesEnabled;
     }
 
     struct Policy {
-        uint256 annualRenewalPrice;
         uint64 totalClaimLimit;
         uint64 totalClaims;
         uint64 revision;
@@ -107,7 +107,8 @@ interface ISharedNameRegistryV4 {
         Status status;
         address reservedFor;
         address paymentToken;
-        uint256 annualPrice;
+        uint256 primaryPrice;
+        uint256 annualRenewalPrice;
         uint256 totalCost;
         uint16 pirateFeeBps;
         address payee;
@@ -141,7 +142,8 @@ interface ISharedNameRegistryV4 {
         address operator,
         address payee,
         uint16 pirateFeeBps,
-        uint64 maxAuthorityLifetime
+        uint64 maxAuthorityLifetime,
+        uint256 annualRenewalPrice
     );
     event AuthorityAttested(
         bytes32 indexed namespaceId,
@@ -157,6 +159,7 @@ interface ISharedNameRegistryV4 {
     event MaxAuthorityLifetimeSet(bytes32 indexed namespaceId, uint64 maxAuthorityLifetime);
     event NamespaceOperatorSet(bytes32 indexed namespaceId, address indexed operator);
     event NamespacePayeeSet(bytes32 indexed namespaceId, address indexed payee);
+    event AnnualRenewalPriceSet(bytes32 indexed namespaceId, uint256 annualRenewalPrice, uint64 policyRevision);
     event PirateFeeBpsChanged(bytes32 indexed namespaceId, uint16 pirateFeeBps);
     event SalesEnabledSet(bytes32 indexed namespaceId, bool enabled, uint64 policyRevision);
     event LengthPricesChanged(bytes32 indexed namespaceId, uint256[] prices, uint64 policyRevision);
@@ -174,11 +177,7 @@ interface ISharedNameRegistryV4 {
         uint64 policyRevision
     );
     event PolicyConfigured(
-        bytes32 indexed namespaceId,
-        uint256 annualRenewalPrice,
-        uint64 totalClaimLimit,
-        uint8 minFreeLabelLength,
-        uint64 revision
+        bytes32 indexed namespaceId, uint64 totalClaimLimit, uint8 minFreeLabelLength, uint64 revision
     );
     event ScopeAuthorized(
         bytes32 indexed namespaceId,
@@ -215,6 +214,7 @@ interface ISharedNameRegistryV4 {
         address recipient,
         address payer,
         uint64 expiry,
+        uint256 primaryPrice,
         uint256 annualRenewalPrice,
         uint256 cost
     );
@@ -268,6 +268,7 @@ interface ISharedNameRegistryV4 {
     error TermTooLong();
     error DeadlinePassed();
     error CostAboveMax(uint256 cost, uint256 maxCost);
+    error RenewalPriceAboveMax(uint256 annualRenewalPrice, uint256 maxAnnualRenewalPrice);
     error RecordTooLarge();
 
     function PROTOCOL_VERSION() external view returns (uint16);
@@ -281,7 +282,8 @@ interface ISharedNameRegistryV4 {
         address operator_,
         address payee_,
         uint16 pirateFeeBps_,
-        uint64 maxAuthorityLifetime_
+        uint64 maxAuthorityLifetime_,
+        uint256 initialAnnualRenewalPrice_
     ) external returns (bytes32);
     function attestNamespace(
         bytes32 namespaceId,
@@ -314,12 +316,7 @@ interface ISharedNameRegistryV4 {
     function setMaxAuthorityLifetime(bytes32 namespaceId, uint64 maxLifetime) external;
     function setNamespaceOperator(bytes32 namespaceId, address newOperator) external;
     function setPirateFeeBps(bytes32 namespaceId, uint16 newFeeBps) external;
-    function configurePolicy(
-        bytes32 namespaceId,
-        uint256 annualRenewalPrice,
-        uint64 totalClaimLimit,
-        uint8 minFreeLabelLength
-    ) external;
+    function configurePolicy(bytes32 namespaceId, uint64 totalClaimLimit, uint8 minFreeLabelLength) external;
     function scopeAuthorizationHash(ScopeAuthorization calldata authorization) external view returns (bytes32);
     function authorizeScope(
         ScopeAuthorization calldata authorization,
@@ -338,6 +335,7 @@ interface ISharedNameRegistryV4 {
     function setReservations(bytes32 namespaceId, string[] calldata labels, address[] calldata claimants) external;
     function setSalesEnabled(bytes32 namespaceId, bool enabled) external;
     function setNamespacePayee(bytes32 namespaceId, address newPayee) external;
+    function setAnnualRenewalPrice(bytes32 namespaceId, uint256 newAnnualRenewalPrice) external;
 
     function authority(bytes32 namespaceId) external view returns (Authority memory);
     function saleConfig(bytes32 namespaceId) external view returns (SaleConfig memory);
@@ -364,6 +362,7 @@ interface ISharedNameRegistryV4 {
         uint8 years_,
         address recipient,
         uint256 maxCost,
+        uint256 maxAnnualRenewalPrice,
         uint256 deadline
     ) external returns (uint256);
     function claimReceipt(bytes32 communityId, bytes32 requestId) external view returns (ClaimReceipt memory);

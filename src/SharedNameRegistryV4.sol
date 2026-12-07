@@ -8,6 +8,7 @@ import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {SharedNameKeys} from "./SharedNameKeys.sol";
+import {SharedNameMetadataV4} from "./SharedNameMetadataV4.sol";
 import {ISharedNameRegistryV4} from "./interfaces/ISharedNameRegistryV4.sol";
 
 /// @notice Immutable MegaETH shared registry. See docs/shared-name-scope-v4.md.
@@ -117,7 +118,10 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
 
     function tokenURI(uint256 tokenId) public view override returns (string memory) {
         _requireOwned(tokenId);
-        return "";
+        TokenState storage t = _tokens[tokenId];
+        return SharedNameMetadataV4.render(
+            _labels[tokenId], _authorities[t.namespaceId].tld, t.generation, t.expiry, _status(tokenId)
+        );
     }
 
     function eip712Domain()
@@ -155,13 +159,15 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         address operator_,
         address payee_,
         uint16 pirateFeeBps_,
-        uint64 maxAuthorityLifetime_
+        uint64 maxAuthorityLifetime_,
+        uint256 initialAnnualRenewalPrice_
     ) external onlyAdmin returns (bytes32 namespaceId) {
         namespaceId = namespaceIdFor(tld);
         if (bytes(_authorities[namespaceId].tld).length != 0) revert InvalidConfiguration();
         if (
             payee_ == address(0) || payee_ == address(this) || pirateFeeBps_ > BPS_DENOMINATOR
                 || maxAuthorityLifetime_ == 0 || maxAuthorityLifetime_ > MAX_AUTHORITY_LIFETIME
+                || initialAnnualRenewalPrice_ > type(uint128).max
         ) revert InvalidConfiguration();
 
         Authority storage a = _authorities[namespaceId];
@@ -172,13 +178,21 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         SaleConfig storage sc = _saleConfigs[namespaceId];
         sc.operator = operator_;
         sc.payee = payee_;
+        sc.annualRenewalPrice = initialAnnualRenewalPrice_;
         sc.pirateFeeBps = pirateFeeBps_;
         sc.salesEnabled = false;
 
         _lengthPrices[namespaceId].push(NOT_FOR_SALE);
 
         emit NamespaceRegistered(
-            namespaceId, tld, migrationRequired, operator_, payee_, pirateFeeBps_, maxAuthorityLifetime_
+            namespaceId,
+            tld,
+            migrationRequired,
+            operator_,
+            payee_,
+            pirateFeeBps_,
+            maxAuthorityLifetime_,
+            initialAnnualRenewalPrice_
         );
     }
 
@@ -348,24 +362,18 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         emit PirateFeeBpsChanged(namespaceId, newFeeBps);
     }
 
-    function configurePolicy(
-        bytes32 namespaceId,
-        uint256 annualRenewalPrice,
-        uint64 totalClaimLimit,
-        uint8 minFreeLabelLength
-    ) external onlyAdmin {
+    function configurePolicy(bytes32 namespaceId, uint64 totalClaimLimit, uint8 minFreeLabelLength) external onlyAdmin {
         _authority(namespaceId);
         Policy storage p = _policies[namespaceId];
         if (
-            totalClaimLimit == 0 || totalClaimLimit < p.totalClaims || annualRenewalPrice > type(uint128).max
-                || minFreeLabelLength == 0 || minFreeLabelLength > 63
+            totalClaimLimit == 0 || totalClaimLimit < p.totalClaims || minFreeLabelLength == 0
+                || minFreeLabelLength > 63
         ) revert InvalidConfiguration();
-        p.annualRenewalPrice = annualRenewalPrice;
         p.totalClaimLimit = totalClaimLimit;
         p.minFreeLabelLength = minFreeLabelLength;
         p.configured = true;
         p.revision++;
-        emit PolicyConfigured(namespaceId, annualRenewalPrice, totalClaimLimit, minFreeLabelLength, p.revision);
+        emit PolicyConfigured(namespaceId, totalClaimLimit, minFreeLabelLength, p.revision);
     }
 
     function scopeAuthorizationHash(ScopeAuthorization calldata authorization) public view returns (bytes32) {
@@ -544,6 +552,16 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         emit NamespacePayeeSet(namespaceId, newPayee);
     }
 
+    function setAnnualRenewalPrice(bytes32 namespaceId, uint256 newAnnualRenewalPrice)
+        external
+        onlyOperator(namespaceId)
+    {
+        if (newAnnualRenewalPrice > type(uint128).max) revert InvalidPrices();
+        _saleConfigs[namespaceId].annualRenewalPrice = newAnnualRenewalPrice;
+        uint64 revision = ++_policies[namespaceId].revision;
+        emit AnnualRenewalPriceSet(namespaceId, newAnnualRenewalPrice, revision);
+    }
+
     // ---------------------------------------------------------------------
     // Issuance (scoped free claim and public paid registration)
     // ---------------------------------------------------------------------
@@ -609,7 +627,7 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
             t.nameKey = key;
             t.generation = c.generation;
             t.expiry = uint64(block.timestamp + YEAR);
-            t.annualRenewalPrice = p.annualRenewalPrice;
+            t.annualRenewalPrice = _saleConfigs[c.namespaceId].annualRenewalPrice;
         }
         _labels[tokenId] = c.label;
         oldReceipt.requestHash = digest;
@@ -620,14 +638,31 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         _safeMint(c.recipient, tokenId);
     }
 
+    struct PaidRegistration {
+        bytes32 namespaceId;
+        bytes32 key;
+        uint64 previous;
+        uint64 generation;
+        uint64 expiry;
+        uint8 years_;
+        address recipient;
+        uint256 tokenId;
+        uint256 primaryPrice;
+        uint256 annualRenewal;
+        uint256 cost;
+    }
+
     /// @notice Public paid registration for an unregistered or Released label.
-    /// Requires a strictly positive price; zero-price issuance uses `claimFreeName`.
+    /// Requires a strictly positive one-time primary price; year 1 is included
+    /// at the primary price, extra prepaid years charge only the namespace's
+    /// annual renewal rate, and that renewal rate locks for this generation.
     function register(
         bytes32 namespaceId,
         string calldata label,
         uint8 years_,
         address recipient,
         uint256 maxCost,
+        uint256 maxAnnualRenewalPrice,
         uint256 deadline
     ) external nonReentrant returns (uint256 tokenId) {
         if (block.timestamp > deadline) revert DeadlinePassed();
@@ -637,54 +672,68 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         Authority storage a = _authority(namespaceId);
         if (a.migrationRequired) revert MigrationRequired();
         if (!a.issuanceEnabled || block.timestamp >= a.validUntil) revert AuthorityUnavailable();
-        if (!_saleConfigs[namespaceId].salesEnabled) revert SalesDisabled();
+        SaleConfig storage sc = _saleConfigs[namespaceId];
+        if (!sc.salesEnabled) revert SalesDisabled();
 
-        bytes32 key = nameKeyFor(namespaceId, label);
-        uint64 previous = _generations[key];
-        if (previous == type(uint64).max) revert Unavailable();
-        if (previous != 0 && _status(tokenIdFor(key, previous)) != Status.Released) revert Unavailable();
+        PaidRegistration memory p;
+        p.namespaceId = namespaceId;
+        p.years_ = years_;
+        p.recipient = recipient;
+        p.key = nameKeyFor(namespaceId, label);
+        p.previous = _generations[p.key];
+        if (p.previous == type(uint64).max) revert Unavailable();
+        if (p.previous != 0 && _status(tokenIdFor(p.key, p.previous)) != Status.Released) revert Unavailable();
 
-        {
-            address claimant = _reservations[key];
-            if (claimant != address(0) && claimant != recipient) revert Reserved(claimant);
+        address claimant = _reservations[p.key];
+        if (claimant != address(0) && claimant != recipient) revert Reserved(claimant);
+
+        p.primaryPrice = _primaryPriceFor(namespaceId, p.key, bytes(label).length);
+        if (p.primaryPrice == 0 || p.primaryPrice == NOT_FOR_SALE) revert NotForSale();
+
+        p.annualRenewal = sc.annualRenewalPrice;
+        if (p.annualRenewal > maxAnnualRenewalPrice) {
+            revert RenewalPriceAboveMax(p.annualRenewal, maxAnnualRenewalPrice);
         }
 
-        uint256 annualPrice = _annualPriceFor(namespaceId, key, bytes(label).length);
-        if (annualPrice == 0 || annualPrice == NOT_FOR_SALE) revert NotForSale();
+        p.cost = p.primaryPrice + uint256(years_ - 1) * p.annualRenewal;
+        if (p.cost > maxCost) revert CostAboveMax(p.cost, maxCost);
 
-        uint256 cost = annualPrice * years_;
-        if (cost > maxCost) revert CostAboveMax(cost, maxCost);
-
-        tokenId = _recordPaidRegistration(namespaceId, key, label, previous, years_, recipient, annualPrice, cost);
-        IERC20(paymentToken).safeTransferFrom(msg.sender, address(this), cost);
+        _recordPaidRegistration(p, label);
+        tokenId = p.tokenId;
+        IERC20(paymentToken).safeTransferFrom(msg.sender, address(this), p.cost);
         _safeMint(recipient, tokenId);
     }
 
-    function _recordPaidRegistration(
-        bytes32 namespaceId,
-        bytes32 key,
-        string calldata label,
-        uint64 previous,
-        uint8 years_,
-        address recipient,
-        uint256 annualPrice,
-        uint256 cost
-    ) private returns (uint256 tokenId) {
-        uint64 generation = previous + 1;
-        tokenId = tokenIdFor(key, generation);
-        uint64 expiry = uint64(block.timestamp + uint256(years_) * YEAR);
-        _generations[key] = generation;
-        TokenState storage t = _tokens[tokenId];
-        t.namespaceId = namespaceId;
-        t.nameKey = key;
-        t.generation = generation;
-        t.expiry = expiry;
-        t.annualRenewalPrice = annualPrice;
-        _labels[tokenId] = label;
-        _creditRevenue(namespaceId, cost);
-        if (previous != 0) _burn(tokenIdFor(key, previous));
+    function _recordPaidRegistration(PaidRegistration memory p, string calldata label) private {
+        p.generation = p.previous + 1;
+        p.tokenId = tokenIdFor(p.key, p.generation);
+        p.expiry = uint64(block.timestamp + uint256(p.years_) * YEAR);
+        _generations[p.key] = p.generation;
+        TokenState storage t = _tokens[p.tokenId];
+        t.namespaceId = p.namespaceId;
+        t.nameKey = p.key;
+        t.generation = p.generation;
+        t.expiry = p.expiry;
+        t.annualRenewalPrice = p.annualRenewal;
+        _labels[p.tokenId] = label;
+        _creditRevenue(p.namespaceId, p.cost);
+        if (p.previous != 0) _burn(tokenIdFor(p.key, p.previous));
+        _emitRegistered(p, label);
+    }
+
+    function _emitRegistered(PaidRegistration memory p, string calldata label) private {
         emit NameRegistered(
-            namespaceId, key, label, tokenId, generation, recipient, msg.sender, expiry, annualPrice, cost
+            p.namespaceId,
+            p.key,
+            label,
+            p.tokenId,
+            p.generation,
+            p.recipient,
+            msg.sender,
+            p.expiry,
+            p.primaryPrice,
+            p.annualRenewal,
+            p.cost
         );
     }
 
@@ -804,7 +853,7 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
     function priceOf(bytes32 namespaceId, string calldata label) external view returns (uint256) {
         _authority(namespaceId);
         bytes32 key = nameKeyFor(namespaceId, label);
-        return _annualPriceFor(namespaceId, key, bytes(label).length);
+        return _primaryPriceFor(namespaceId, key, bytes(label).length);
     }
 
     function premiumPriceOf(bytes32 namespaceId, string calldata label)
@@ -860,9 +909,9 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         q.authorityValidUntil = a.validUntil;
         q.reservedFor = _reservations[key];
         q.initialPrice = _freeInitialPrice(namespaceId, key, len);
-        q.paidPrice = _annualPriceFor(namespaceId, key, len);
+        q.paidPrice = _primaryPriceFor(namespaceId, key, len);
         q.renewalToken = paymentToken;
-        q.annualRenewalPrice = p.annualRenewalPrice;
+        q.annualRenewalPrice = sc.annualRenewalPrice;
         q.namespaceClaimsRemaining = p.totalClaimLimit - p.totalClaims;
         q.scopeClaimsRemaining = s.totalClaimLimit - s.totalClaims;
         q.minFreeLabelLength = p.minFreeLabelLength;
@@ -888,14 +937,17 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         q.generation = previous == type(uint64).max ? previous : previous + 1;
         q.reservedFor = _reservations[key];
         q.paymentToken = paymentToken;
-        q.annualPrice = _annualPriceFor(namespaceId, key, bytes(label).length);
+        q.primaryPrice = _primaryPriceFor(namespaceId, key, bytes(label).length);
+        q.annualRenewalPrice = sc.annualRenewalPrice;
         q.pirateFeeBps = sc.pirateFeeBps;
         q.payee = sc.payee;
         q.authorityValidUntil = a.validUntil;
         bool validYears = years_ != 0 && years_ <= MAX_PURCHASE_YEARS;
-        if (validYears && q.annualPrice != NOT_FOR_SALE) q.totalCost = q.annualPrice * years_;
+        if (validYears && q.primaryPrice != NOT_FOR_SALE) {
+            q.totalCost = q.primaryPrice + uint256(years_ - 1) * q.annualRenewalPrice;
+        }
         q.purchasable = validYears && a.issuanceEnabled && !a.migrationRequired && block.timestamp < a.validUntil
-            && sc.salesEnabled && q.annualPrice != 0 && q.annualPrice != NOT_FOR_SALE && previous != type(uint64).max
+            && sc.salesEnabled && q.primaryPrice != 0 && q.primaryPrice != NOT_FOR_SALE && previous != type(uint64).max
             && (q.status == Status.Unknown || q.status == Status.Released);
     }
 
@@ -1041,7 +1093,7 @@ contract SharedNameRegistryV4 is ERC721, EIP712, ReentrancyGuardTransient, IShar
         return tiers[length < count ? length - 1 : count - 1];
     }
 
-    function _annualPriceFor(bytes32 namespaceId, bytes32 key, uint256 length) private view returns (uint256) {
+    function _primaryPriceFor(bytes32 namespaceId, bytes32 key, uint256 length) private view returns (uint256) {
         if (_premiumSet[key]) return _premiumPrice[key];
         return _lengthTierPrice(namespaceId, length);
     }

@@ -5,6 +5,14 @@ import { requireCanonicalSharedLabel } from '../../resolver/src/shared-keys.ts';
 
 const MAX_AUTHORITY_LIFETIME = 30n * 86400n;
 
+/** Launch default annual renewal rate (~$0.10/year) in a dollar-denominated
+ * ERC-20 payment token's native units, using explicit token decimals (no
+ * on-chain USD oracle). For 6-decimal USDC/USDM this returns 100_000n. */
+export function launchDefaultAnnualRenewalPrice(tokenDecimals: number): bigint {
+  requireV4(Number.isInteger(tokenDecimals) && tokenDecimals >= 1 && tokenDecimals <= 18, 'v4_token_decimals');
+  return 10n ** BigInt(tokenDecimals - 1);
+}
+
 export interface ScopeAuthorizationV4 {
   namespaceId: Hex;
   communityId: Hex;

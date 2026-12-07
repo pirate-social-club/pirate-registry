@@ -1,4 +1,5 @@
 export {
+  launchDefaultAnnualRenewalPrice,
   scopeAuthorizationTypedDataV4, claimTypedDataV4, prepareSharedClaimV4,
   type ScopeAuthorizationV4, type ScopeStateV4, type SharedV4SourceSelection,
   type FreeClaimV4, type SharedV4QuoteSnapshot, type SharedV4Timing,

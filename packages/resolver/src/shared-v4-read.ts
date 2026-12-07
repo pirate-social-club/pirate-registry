@@ -120,7 +120,7 @@ export async function quoteScopeClaim(options: SharedV4SourceOptions, input: {
   const [scope, quote, policy, authorizationHash] = await Promise.all([
     read<SharedV4QuoteSnapshot['scope']>(v, 'scope', [namespaceId, authorization.communityId]),
     read<SharedV4QuoteSnapshot['quote']>(v, 'quote', [namespaceId, authorization.communityId, label]),
-    read<{ annualRenewalPrice: bigint; totalClaimLimit: bigint; totalClaims: bigint; revision: bigint;
+    read<{ totalClaimLimit: bigint; totalClaims: bigint; revision: bigint;
       minFreeLabelLength: number; configured: boolean }>(v, 'policy', [namespaceId]),
     read<Hex>(v, 'scopeAuthorizationHash', [authorization]),
   ]);

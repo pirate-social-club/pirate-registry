@@ -22,7 +22,7 @@ import {
 } from '../packages/resolver/src/shared-v4-read.ts';
 import { sharedSourceSha256V4, verifySharedSourceV4 } from '../packages/resolver/src/shared-v4-source.ts';
 import {
-  claimTypedDataV4, prepareSharedClaimV4, type ScopeAuthorizationV4,
+  claimTypedDataV4, launchDefaultAnnualRenewalPrice, prepareSharedClaimV4, type ScopeAuthorizationV4,
 } from '../packages/sdk/src/shared-names-v4.ts';
 import { reconcileSharedClaimV4 } from '../packages/sdk/src/shared-v4-receipts.ts';
 
@@ -179,12 +179,18 @@ async function main() {
     const platformCommunity = keccak256(stringToHex('pirate-platform-scope'));
     const now0 = await currentNow();
 
+    // Launch default ~$0.10/year for 6-decimal USD payment token (100_000 native units).
+    const launchRenewalPrice = launchDefaultAnnualRenewalPrice(6);
+    assert.equal(launchRenewalPrice, 100_000n);
+
     // Admit .pirate (launch posture: sales disabled, 100% Pirate, 14d max lifetime, min free length 8).
-    await writeReg(0, 'registerNamespace', ['pirate', false, admin.address, treasury.address, 10_000, 14n * 86400n]);
+    await writeReg(0, 'registerNamespace', [
+      'pirate', false, admin.address, treasury.address, 10_000, 14n * 86400n, launchRenewalPrice,
+    ]);
     await writeReg(0, 'attestNamespace', [
       pirateNs, pirateAuthHash, keccak256(stringToHex('pirate-evidence-1')), now0, now0 + 1800n, true, ZERO_DIGEST,
     ]);
-    await writeReg(0, 'configurePolicy', [pirateNs, 0n, 100n, 8]);
+    await writeReg(0, 'configurePolicy', [pirateNs, 100n, 8]);
     const pirateScopeAuth: ScopeAuthorizationV4 = {
       namespaceId: pirateNs, communityId: platformCommunity,
       installationId: keccak256(stringToHex('pirate-platform-installation')),
@@ -195,12 +201,12 @@ async function main() {
 
     // Admit second TLD .club (community operator, community payee, 15% Pirate share, 30d max lifetime).
     await writeReg(0, 'registerNamespace', [
-      'club', false, communityOperator.address, communityPayee.address, 1500, 30n * 86400n,
+      'club', false, communityOperator.address, communityPayee.address, 1500, 30n * 86400n, launchRenewalPrice,
     ]);
     await writeReg(0, 'attestNamespace', [
       clubNs, clubAuthHash, keccak256(stringToHex('club-evidence-1')), now0, now0 + 86400n, true, ZERO_DIGEST,
     ]);
-    await writeReg(0, 'configurePolicy', [clubNs, 5_000_000n, 100n, 8]);
+    await writeReg(0, 'configurePolicy', [clubNs, 100n, 8]);
     const clubScopeAuth: ScopeAuthorizationV4 = {
       namespaceId: clubNs, communityId: platformCommunity,
       installationId: keccak256(stringToHex('club-installation')),
@@ -273,22 +279,118 @@ async function main() {
     // withdraw independently, and operator attempts against .pirate all revert.
     // -----------------------------------------------------------------------
     await writeReg(7, 'setLengthPrices', [clubNs, [NFS, NFS, NFS, 50_000_000n, 20_000_000n, 20_000_000n, 20_000_000n, NFS]]);
+    await writeReg(7, 'setPremiumPrices', [clubNs, ['flagship'], [250_000_000n]]);
     await writeReg(7, 'setSalesEnabled', [clubNs, true]);
     const paidQuote = await publicClient.readContract({
       address: registry, abi: v4Artifact.abi, functionName: 'quotePaid', args: [clubNs, 'jazz', 1],
-    }) as { purchasable: boolean; annualPrice: bigint; totalCost: bigint };
+    }) as { purchasable: boolean; primaryPrice: bigint; annualRenewalPrice: bigint; totalCost: bigint };
     assert.equal(paidQuote.purchasable, true);
-    assert.equal(paidQuote.annualPrice, 50_000_000n);
+    assert.equal(paidQuote.primaryPrice, 50_000_000n);
+    assert.equal(paidQuote.annualRenewalPrice, launchRenewalPrice);
     assert.equal(paidQuote.totalCost, 50_000_000n);
+    const premium8Quote = await publicClient.readContract({
+      address: registry, abi: v4Artifact.abi, functionName: 'quotePaid', args: [clubNs, 'flagship', 1],
+    }) as { purchasable: boolean; primaryPrice: bigint; annualRenewalPrice: bigint; totalCost: bigint };
+    assert.equal(premium8Quote.purchasable, true);
+    assert.equal(premium8Quote.primaryPrice, 250_000_000n);
+    assert.equal(premium8Quote.annualRenewalPrice, launchRenewalPrice);
 
-    await writeUsdc(0, 'mint', [buyer.address, 100_000_000n]);
-    await writeUsdc(9, 'approve', [registry, 100_000_000n]);
-    await writeReg(9, 'register', [clubNs, 'jazz', 1, buyer.address, 50_000_000n, (await currentNow()) + 600n]);
+    await writeUsdc(0, 'mint', [buyer.address, 400_000_000n]);
+    await writeUsdc(9, 'approve', [registry, 400_000_000n]);
+    await writeReg(9, 'register', [
+      clubNs, 'jazz', 1, buyer.address, 50_000_000n, launchRenewalPrice, (await currentNow()) + 600n,
+    ]);
+    await writeReg(9, 'register', [
+      clubNs, 'flagship', 1, buyer.address, 250_000_000n, launchRenewalPrice, (await currentNow()) + 600n,
+    ]);
+
+    // Verify self-contained on-chain tokenURI JSON + SVG decoding (no external DNS/HTTP)
+    // and marketplace operator transfer with record/manager reset for a paid name.
+    const [jazzId] = await publicClient.readContract({
+      address: registry, abi: v4Artifact.abi, functionName: 'currentToken', args: [clubNs, 'jazz'],
+    }) as [bigint, bigint, number];
+    const [flagshipId] = await publicClient.readContract({
+      address: registry, abi: v4Artifact.abi, functionName: 'currentToken', args: [clubNs, 'flagship'],
+    }) as [bigint, bigint, number];
+    // Premium $250 first-year name locks the decoupled $0.10/yr renewal rate, surviving operator repricing!
+    assert.equal(await publicClient.readContract({
+      address: registry, abi: v4Artifact.abi, functionName: 'lockedRenewalPrice', args: [flagshipId],
+    }), launchRenewalPrice);
+    await writeReg(7, 'setAnnualRenewalPrice', [clubNs, 2_000_000n]);
+    // Stale maxAnnualRenewalPrice (100_000) reverts when operator raised renewal to 2_000_000 between quote and mint!
+    await expectRegRevert(9, 'register', [
+      clubNs, 'rock', 1, buyer.address, 50_000_000n, launchRenewalPrice, (await currentNow()) + 600n,
+    ]);
+    // Existing holder of flagship.club still renews cheaply at locked $0.10/yr!
+    await writeReg(9, 'renew', [flagshipId, 1, launchRenewalPrice, (await currentNow()) + 600n]);
+    await writeReg(7, 'setAnnualRenewalPrice', [clubNs, launchRenewalPrice]);
+
+    const decodeTokenUri = async (tokenId: bigint) => {
+      const uri = await publicClient.readContract({
+        address: registry, abi: v4Artifact.abi, functionName: 'tokenURI', args: [tokenId],
+      }) as string;
+      assert.ok(uri.startsWith('data:application/json;base64,'), 'expected base64 JSON data URI');
+      const metadata = JSON.parse(Buffer.from(uri.slice('data:application/json;base64,'.length), 'base64').toString('utf8')) as {
+        name: string;
+        description: string;
+        image: string;
+        attributes: { trait_type: string; value: string | number; display_type?: string }[];
+      };
+      assert.ok(metadata.image.startsWith('data:image/svg+xml;base64,'), 'expected base64 SVG image data URI');
+      const svg = Buffer.from(metadata.image.slice('data:image/svg+xml;base64,'.length), 'base64').toString('utf8');
+      return { metadata, svg };
+    };
+
+    const pirateCard = await decodeTokenUri(pirateIdA);
+    const pirateExpiry = await publicClient.readContract({
+      address: registry, abi: v4Artifact.abi, functionName: 'expiresAt', args: [pirateIdA],
+    }) as bigint;
+    const expectedUtcDate = new Date(Number(pirateExpiry) * 1000).toISOString().slice(0, 10);
+    assert.equal(pirateCard.metadata.name, 'memberone.pirate');
+    assert.ok(pirateCard.svg.includes('memberone.pirate'));
+    assert.ok(pirateCard.svg.includes(`Expires ${expectedUtcDate} UTC`));
+    assert.ok(pirateCard.metadata.attributes.some(a => a.trait_type === 'Status' && a.value === 'Active'));
+    assert.ok(pirateCard.metadata.attributes.some(a => a.trait_type === 'Expires' && a.value === Number(pirateExpiry)));
+
+    const paidCard = await decodeTokenUri(flagshipId);
+    assert.equal(paidCard.metadata.name, 'flagship.club');
+    assert.ok(paidCard.svg.includes('flagship.club'));
+
+    // Marketplace operator approval & transfer on both a free .pirate name (single approve)
+    // and a paid .club name (setApprovalForAll) clears records and manager.
+    await writeReg(6, 'setRecord', [pirateIdB, textKey('wallet'), stringToHex(memberB.address)]);
+    await writeReg(6, 'setRecordManager', [pirateIdB, submitter.address]);
+    await writeReg(6, 'approve', [communityOperator.address, pirateIdB]);
+    await writeReg(7, 'safeTransferFrom', [memberB.address, memberA.address, pirateIdB]);
+    assert.equal(await publicClient.readContract({
+      address: registry, abi: v4Artifact.abi, functionName: 'effectiveOwner', args: [pirateIdB],
+    }), memberA.address);
+    assert.equal(await publicClient.readContract({
+      address: registry, abi: v4Artifact.abi, functionName: 'recordVersion', args: [pirateIdB],
+    }), 1n);
+    assert.equal(await publicClient.readContract({
+      address: registry, abi: v4Artifact.abi, functionName: 'record', args: [pirateIdB, textKey('wallet')],
+    }), '0x');
+
+    await writeReg(9, 'setRecord', [jazzId, textKey('wallet'), stringToHex(buyer.address)]);
+    await writeReg(9, 'setRecordManager', [jazzId, submitter.address]);
+    await writeReg(9, 'setApprovalForAll', [communityOperator.address, true]);
+    await writeReg(7, 'safeTransferFrom', [buyer.address, memberA.address, jazzId]);
+    assert.equal(await publicClient.readContract({
+      address: registry, abi: v4Artifact.abi, functionName: 'effectiveOwner', args: [jazzId],
+    }), memberA.address);
+    assert.equal(await publicClient.readContract({
+      address: registry, abi: v4Artifact.abi, functionName: 'recordVersion', args: [jazzId],
+    }), 1n);
+    assert.equal(await publicClient.readContract({
+      address: registry, abi: v4Artifact.abi, functionName: 'record', args: [jazzId, textKey('wallet')],
+    }), '0x');
 
     await writeReg(6, 'withdraw', [communityPayee.address]);
     await writeReg(6, 'sweep', []);
-    assert.equal(await publicClient.readContract({ address: paymentToken, abi: mockUsdc.abi, functionName: 'balanceOf', args: [communityPayee.address] }), 42_500_000n);
-    assert.equal(await publicClient.readContract({ address: paymentToken, abi: mockUsdc.abi, functionName: 'balanceOf', args: [treasury.address] }), 7_500_000n);
+    // Total collected on .club = 50M + 250M + 0.10M renewal = 300_100_000 (15% Pirate = 45_015_000, 85% payee = 255_085_000).
+    assert.equal(await publicClient.readContract({ address: paymentToken, abi: mockUsdc.abi, functionName: 'balanceOf', args: [communityPayee.address] }), 255_085_000n);
+    assert.equal(await publicClient.readContract({ address: paymentToken, abi: mockUsdc.abi, functionName: 'balanceOf', args: [treasury.address] }), 45_015_000n);
 
     // Operator tries every power against .pirate -> all revert.
     await expectRegRevert(7, 'setPrice', [pirateNs, 10_000_000n]);
@@ -298,6 +400,7 @@ async function main() {
     await expectRegRevert(7, 'setReservations', [pirateNs, ['memberone'], [communityOperator.address]]);
     await expectRegRevert(7, 'setSalesEnabled', [pirateNs, true]);
     await expectRegRevert(7, 'setNamespacePayee', [pirateNs, communityPayee.address]);
+    await expectRegRevert(7, 'setAnnualRenewalPrice', [pirateNs, 1_000_000n]);
 
     // -----------------------------------------------------------------------
     // Acceptance 3: Attestation lapses -> issuance stops, existing names still
@@ -375,7 +478,9 @@ async function main() {
     const migManifestHash = keccak256(stringToHex('pirate.shared-names-migration/1:local-acceptance'));
     const migNow = await currentNow();
     const importedExpiry = migNow + 200n * 86400n;
-    await writeReg(0, 'registerNamespace', ['migpirate', true, admin.address, treasury.address, 10_000, 14n * 86400n]);
+    await writeReg(0, 'registerNamespace', [
+      'migpirate', true, admin.address, treasury.address, 10_000, 14n * 86400n, launchRenewalPrice,
+    ]);
     await writeReg(0, 'importNames', [migNs, [{
       label: 'importedone',
       holder: memberA.address,

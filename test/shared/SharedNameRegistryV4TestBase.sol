@@ -10,7 +10,8 @@ abstract contract SharedNameRegistryV4TestBase is Test {
     // Disposable local fixtures only. These are not selected live fees or keys.
     uint256 internal constant GRANT_KEY = 0x12345;
     uint256 internal constant ALT_GRANT_KEY = 0x34567;
-    uint256 internal constant RENEWAL_PRICE = 5e6;
+    // Launch default ~$0.10/year in 6-decimal USD stablecoin native units.
+    uint256 internal constant RENEWAL_PRICE = 100_000;
     uint64 internal constant DEFAULT_AUTH_LIFETIME = 7 days;
     bytes32 internal constant COMMUNITY = keccak256("fixture-community-instance");
     address internal admin = makeAddr("platform-admin");
@@ -56,7 +57,7 @@ abstract contract SharedNameRegistryV4TestBase is Test {
         uint8 minFreeLength_
     ) internal returns (bytes32 id) {
         vm.startPrank(admin);
-        id = registry.registerNamespace(tld, migration, operator_, payee_, pirateFeeBps_, maxLifetime_);
+        id = registry.registerNamespace(tld, migration, operator_, payee_, pirateFeeBps_, maxLifetime_, RENEWAL_PRICE);
         registry.attestNamespace(
             id,
             keccak256("fixture-hns-authorization"),
@@ -66,7 +67,7 @@ abstract contract SharedNameRegistryV4TestBase is Test {
             !migration,
             bytes32(0)
         );
-        registry.configurePolicy(id, RENEWAL_PRICE, 100, minFreeLength_);
+        registry.configurePolicy(id, 100, minFreeLength_);
         if (!migration) {
             registry.authorizeScope(_authorization(id, COMMUNITY), submitter, grantSigner, 50, 0);
         }
