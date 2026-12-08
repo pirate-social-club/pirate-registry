@@ -193,7 +193,7 @@ contract SharedNameLaunchV4Test is SharedNameRegistryV4TestBase {
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.setPirateFeeBps(communityNs, 0);
         vm.expectRevert(IShared.Unauthorized.selector);
-        registry.setNamespaceOperator(communityNs, stranger, communityPayee, RENEWAL_PRICE);
+        registry.setNamespaceOperator(communityNs, stranger, communityPayee, RENEWAL_PRICE, true);
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.setNamespaceIssuance(communityNs, false);
         vm.expectRevert(IShared.Unauthorized.selector);
@@ -476,7 +476,7 @@ contract SharedNameLaunchV4Test is SharedNameRegistryV4TestBase {
             bytes32(0)
         );
         vm.expectRevert(IShared.Unauthorized.selector);
-        registry.setNamespaceOperator(thirtyNs, refresher, treasury, RENEWAL_PRICE);
+        registry.setNamespaceOperator(thirtyNs, refresher, treasury, RENEWAL_PRICE, true);
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.revokeScope(thirtyNs, COMMUNITY, 1);
         vm.expectRevert(IShared.Unauthorized.selector);

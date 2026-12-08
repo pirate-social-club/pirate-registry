@@ -363,18 +363,24 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
     }
 
     /// @notice Admin override that replaces (or clears) the namespace operator.
-    /// Nothing the previous operator configured stays live: any pending
-    /// voluntary handover is cleared, sales are switched off, the payee and
-    /// the annual renewal price are set to the admin-supplied values, the
-    /// length tiers return to `[NOT_FOR_SALE]` and previously set per-label
-    /// premium prices and reservations stop applying. The new operator must
-    /// configure its policy and call `setSalesEnabled` itself. Credits already
-    /// owed to the previous payee stay withdrawable by that payee.
+    /// Always: any pending voluntary handover is cleared, sales are switched
+    /// off, the payee and the annual renewal price are set to the
+    /// admin-supplied values and the policy revision is bumped, so the old
+    /// operator's payee and sales switch never stay live. The new operator
+    /// must call `setSalesEnabled` itself.
+    /// `retireOperatorPolicy` decides what happens to the old operator's price
+    /// book. When true (a compromised key), length tiers return to
+    /// `[NOT_FOR_SALE]` and per-label premium prices and reservations stop
+    /// applying. When false (a lost key), tiers, premium prices and
+    /// reservations are kept so that reserved or premium labels do not become
+    /// free-claimable and the new operator need not re-enter them. Credits
+    /// already owed to the previous payee stay withdrawable by that payee.
     function setNamespaceOperator(
         bytes32 namespaceId,
         address newOperator,
         address newPayee,
-        uint256 newAnnualRenewalPrice
+        uint256 newAnnualRenewalPrice,
+        bool retireOperatorPolicy
     ) external onlyAdmin {
         _authority(namespaceId);
         if (newPayee == address(0) || newPayee == address(this) || newAnnualRenewalPrice > type(uint128).max) {
@@ -388,11 +394,16 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         sc.salesEnabled = false;
         sc.payee = newPayee;
         sc.annualRenewalPrice = newAnnualRenewalPrice;
-        delete _lengthPrices[namespaceId];
-        _lengthPrices[namespaceId].push(NOT_FOR_SALE);
-        uint64 epoch = ++_overrideEpochs[namespaceId];
+        uint64 epoch = _overrideEpochs[namespaceId];
+        if (retireOperatorPolicy) {
+            delete _lengthPrices[namespaceId];
+            _lengthPrices[namespaceId].push(NOT_FOR_SALE);
+            epoch = ++_overrideEpochs[namespaceId];
+        }
         uint64 revision = ++_policies[namespaceId].revision;
-        emit NamespaceOperatorReplaced(namespaceId, newOperator, newPayee, newAnnualRenewalPrice, epoch, revision);
+        emit NamespaceOperatorReplaced(
+            namespaceId, newOperator, newPayee, newAnnualRenewalPrice, retireOperatorPolicy, epoch, revision
+        );
         emit SalesEnabledSet(namespaceId, false, revision);
         emit NamespacePayeeSet(namespaceId, newPayee);
     }

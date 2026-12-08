@@ -95,14 +95,25 @@ Four distinct roles exist; no role may escalate into another.
    chose its successor; the successor should read `saleConfig` before
    accepting. `rebindNamespace` and `setNamespaceOperator` both clear a pending
    proposal. An admin `setNamespaceOperator(namespaceId, newOperator, newPayee,
-   newAnnualRenewalPrice)` never leaves the old operator's configuration live:
-   it switches sales off, sets the admin-supplied payee and annual renewal
-   price, restores the length tiers to `[NOT_FOR_SALE]`, makes earlier
-   per-label premium prices and reservations stop applying, and bumps the
-   policy revision. The new operator must set its own policy and call
-   `setSalesEnabled`. Credits already owed to the old payee stay withdrawable
-   by that payee, and issued names keep their locked renewal prices. The
-   operator may call
+   newAnnualRenewalPrice, retireOperatorPolicy)` never leaves the old
+   operator's payee or sales switch live: it always switches sales off, sets
+   the admin-supplied payee and annual renewal price, and bumps the policy
+   revision. `retireOperatorPolicy` chooses what happens to the old price
+   book. Use `true` for a compromised key: length tiers return to
+   `[NOT_FOR_SALE]` and earlier per-label premium prices and reservations stop
+   applying. Use `false` for a lost key: tiers, premium prices and
+   reservations are kept, so reserved or premium labels do not become
+   free-claimable and the new operator does not have to re-enter them (which
+   is storage-heavy on MegaETH); use it only when the old price book can be
+   trusted, because a key that may have been misused could have left hostile
+   prices behind that go live as soon as the new operator calls
+   `setSalesEnabled`. With `true`, labels the old operator reserved
+   or priced become free-claimable on a namespace with a free-claim scope
+   until the new operator re-enters them, so stop grant issuance before such a
+   swap, re-enter the reservations and prices, then resume. The new operator
+   must call `setSalesEnabled`. Credits already owed to the old payee stay
+   withdrawable by that payee, and issued names keep their locked renewal
+   prices. The operator may call
    `setLengthPrices`, `setPrice`, `setPremiumPrices`, `clearPremiumPrices`,
    `setReservations`, `setSalesEnabled`, `setNamespacePayee` and
    `setAnnualRenewalPrice` for its own namespace only, without a Pirate admin

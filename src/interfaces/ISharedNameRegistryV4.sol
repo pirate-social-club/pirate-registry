@@ -170,6 +170,7 @@ interface ISharedNameRegistryV4 {
         address indexed newOperator,
         address indexed newPayee,
         uint256 annualRenewalPrice,
+        bool retiredOperatorPolicy,
         uint64 overrideEpoch,
         uint64 policyRevision
     );
@@ -333,7 +334,8 @@ interface ISharedNameRegistryV4 {
         bytes32 namespaceId,
         address newOperator,
         address newPayee,
-        uint256 newAnnualRenewalPrice
+        uint256 newAnnualRenewalPrice,
+        bool retireOperatorPolicy
     ) external;
     function proposeNamespaceOperator(bytes32 namespaceId, address newOperator) external;
     function acceptNamespaceOperator(bytes32 namespaceId) external;

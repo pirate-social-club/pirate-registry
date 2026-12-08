@@ -1,14 +1,14 @@
 {
   "schema": "pirate.shared-registry-v4-abi/1",
   "protocolVersion": 4,
-  "sourceSha256": "a883748eeabecbba3003d141ec4385e818be7d77fc83a12750e027bde1f0e0fd",
-  "abiSha256": "861366b567d4d7118a97bc14f590e36012252e3a0e36adcf8af48394c711d7bb",
-  "initCodeSha256": "dc7541a3087a8d63f8ed0d27846090a556c440830f089ca359dd552b1307f525",
-  "runtimeTemplateSha256": "2d157523d06909de2002a23b1c5a879bffc12429f6d0966ea0a09649f94983c5",
-  "initCodeBytes": 45308,
+  "sourceSha256": "c5cd6b038d0b393f07590f91c887a6ff321def2c3cf05987739486a7cde2b11f",
+  "abiSha256": "dd62dcee0d5089485871625befed3719ca69676784e1fa82692df2b4b489277f",
+  "initCodeSha256": "5956e3efef1870897c143c638e868bf3b6d0dd5f00377d873ec7f35dab422f19",
+  "runtimeTemplateSha256": "afe3a8c54b66723e7f0ff39df626ba960aca69ca20ea44952e30897f27fcdeb8",
+  "initCodeBytes": 45348,
   "constructorArgsBytes": 96,
-  "completeInitCodeBytes": 45404,
-  "runtimeBytes": 43768,
+  "completeInitCodeBytes": 45444,
+  "runtimeBytes": 43808,
   "immutables": {
     "paymentTokenOffsets": [
       2104,
@@ -17,27 +17,27 @@
       7906,
       9227,
       10131,
-      16783,
-      22367
+      16817,
+      22401
     ],
-    "domainSeparatorOffset": 31928,
-    "chainIdOffset": 31886,
-    "verifyingContractOffset": 31844,
-    "hashedNameOffset": 32009,
-    "hashedVersionOffset": 32049
+    "domainSeparatorOffset": 31962,
+    "chainIdOffset": 31920,
+    "verifyingContractOffset": 31878,
+    "hashedNameOffset": 32043,
+    "hashedVersionOffset": 32083
   },
   "sizes": {
-    "runtimeBytes": 43768,
+    "runtimeBytes": 43808,
     "megaEthMaxRuntimeBytes": 524288,
-    "runtimeMarginBytes": 480520,
-    "creationCodeBytes": 45308,
+    "runtimeMarginBytes": 480480,
+    "creationCodeBytes": 45348,
     "constructorArgsBytes": 96,
-    "completeInitCodeBytes": 45404,
+    "completeInitCodeBytes": 45444,
     "megaEthMaxInitCodeBytes": 548864,
-    "initCodeMarginBytes": 503460,
+    "initCodeMarginBytes": 503420,
     "ethereumEip170Bytes": 24576,
     "exceedsEthereumEip170": true,
-    "deltaVsEthereumEip170Bytes": 19192
+    "deltaVsEthereumEip170Bytes": 19232
   },
   "abi": [
     {
@@ -2303,6 +2303,11 @@
           "name": "newAnnualRenewalPrice",
           "type": "uint256",
           "internalType": "uint256"
+        },
+        {
+          "name": "retireOperatorPolicy",
+          "type": "bool",
+          "internalType": "bool"
         }
       ],
       "outputs": [],
@@ -3235,6 +3240,12 @@
           "type": "uint256",
           "indexed": false,
           "internalType": "uint256"
+        },
+        {
+          "name": "retiredOperatorPolicy",
+          "type": "bool",
+          "indexed": false,
+          "internalType": "bool"
         },
         {
           "name": "overrideEpoch",
