@@ -8,6 +8,9 @@ optimizer = true
 optimizer_runs = 200
 bytecode_hash = "none"
 cbor_metadata = false
+# MegaETH-only deployment ceiling (2026-11-04 workspace_owner ruling):
+# 524,288 bytes (512 KiB) deployed runtime bytecode; 548,864 bytes initcode.
+code_size_limit = 524288
 remappings = [
   "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
   "@openzeppelin/contracts-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/",
