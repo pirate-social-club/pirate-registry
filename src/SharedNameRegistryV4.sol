@@ -67,6 +67,11 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
     mapping(bytes32 => bool) private _premiumSet;
     mapping(bytes32 => uint256) private _premiumPrice;
     mapping(bytes32 => address) private _reservations;
+    // Pending voluntary operator handover (proposed by the current operator).
+    mapping(bytes32 => address) private _pendingOperators;
+    // Bumped on an admin operator replacement so per-label premium prices and
+    // reservations written by the previous operator stop applying.
+    mapping(bytes32 => uint64) private _overrideEpochs;
     mapping(bytes32 => uint64) private _generations;
     mapping(uint256 => TokenState) private _tokens;
     mapping(uint256 => string) private _labels;
@@ -280,6 +285,7 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
             sc.operator = address(0);
             emit NamespaceOperatorSet(namespaceId, address(0));
         }
+        _clearPendingOperator(namespaceId);
         if (sc.salesEnabled) {
             sc.salesEnabled = false;
             uint64 policyRev = ++_policies[namespaceId].revision;
@@ -356,10 +362,84 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         emit MaxAuthorityLifetimeSet(namespaceId, maxLifetime);
     }
 
-    function setNamespaceOperator(bytes32 namespaceId, address newOperator) external onlyAdmin {
+    /// @notice Admin override that replaces (or clears) the namespace operator.
+    /// Nothing the previous operator configured stays live: any pending
+    /// voluntary handover is cleared, sales are switched off, the payee and
+    /// the annual renewal price are set to the admin-supplied values, the
+    /// length tiers return to `[NOT_FOR_SALE]` and previously set per-label
+    /// premium prices and reservations stop applying. The new operator must
+    /// configure its policy and call `setSalesEnabled` itself. Credits already
+    /// owed to the previous payee stay withdrawable by that payee.
+    function setNamespaceOperator(
+        bytes32 namespaceId,
+        address newOperator,
+        address newPayee,
+        uint256 newAnnualRenewalPrice
+    ) external onlyAdmin {
         _authority(namespaceId);
-        _saleConfigs[namespaceId].operator = newOperator;
+        if (newPayee == address(0) || newPayee == address(this) || newAnnualRenewalPrice > type(uint128).max) {
+            revert InvalidConfiguration();
+        }
+        SaleConfig storage sc = _saleConfigs[namespaceId];
+        _clearPendingOperator(namespaceId);
+        sc.operator = newOperator;
         emit NamespaceOperatorSet(namespaceId, newOperator);
+
+        sc.salesEnabled = false;
+        sc.payee = newPayee;
+        sc.annualRenewalPrice = newAnnualRenewalPrice;
+        delete _lengthPrices[namespaceId];
+        _lengthPrices[namespaceId].push(NOT_FOR_SALE);
+        uint64 epoch = ++_overrideEpochs[namespaceId];
+        uint64 revision = ++_policies[namespaceId].revision;
+        emit NamespaceOperatorReplaced(namespaceId, newOperator, newPayee, newAnnualRenewalPrice, epoch, revision);
+        emit SalesEnabledSet(namespaceId, false, revision);
+        emit NamespacePayeeSet(namespaceId, newPayee);
+    }
+
+    /// @notice The current operator starts a two-step handover to a new key.
+    /// The proposer keeps full operator powers until the proposed address
+    /// accepts, and a later proposal replaces an earlier one. Payee, prices
+    /// and the sales switch are deliberately kept: the operator chose its
+    /// successor, and the successor can review `saleConfig` before accepting.
+    function proposeNamespaceOperator(bytes32 namespaceId, address newOperator) external onlyOperator(namespaceId) {
+        if (newOperator == address(0) || newOperator == msg.sender) revert InvalidConfiguration();
+        _pendingOperators[namespaceId] = newOperator;
+        emit NamespaceOperatorProposed(namespaceId, msg.sender, newOperator);
+    }
+
+    /// @notice The proposed address takes over the operator role.
+    function acceptNamespaceOperator(bytes32 namespaceId) external {
+        _authority(namespaceId);
+        address pending = _pendingOperators[namespaceId];
+        if (pending == address(0) || msg.sender != pending) revert Unauthorized();
+        delete _pendingOperators[namespaceId];
+        address previous = _saleConfigs[namespaceId].operator;
+        _saleConfigs[namespaceId].operator = pending;
+        emit NamespaceOperatorSet(namespaceId, pending);
+        emit NamespaceOperatorHandoverAccepted(namespaceId, previous, pending);
+    }
+
+    /// @notice The current operator or the admin withdraws a pending handover.
+    function cancelNamespaceOperatorProposal(bytes32 namespaceId) external {
+        _authority(namespaceId);
+        address op = _saleConfigs[namespaceId].operator;
+        if (msg.sender != admin && (op == address(0) || msg.sender != op)) revert Unauthorized();
+        if (_pendingOperators[namespaceId] == address(0)) revert InvalidConfiguration();
+        _clearPendingOperator(namespaceId);
+    }
+
+    function pendingNamespaceOperator(bytes32 namespaceId) external view returns (address) {
+        _authority(namespaceId);
+        return _pendingOperators[namespaceId];
+    }
+
+    function _clearPendingOperator(bytes32 namespaceId) private {
+        address pending = _pendingOperators[namespaceId];
+        if (pending != address(0)) {
+            delete _pendingOperators[namespaceId];
+            emit NamespaceOperatorProposalCleared(namespaceId, pending);
+        }
     }
 
     function setPirateFeeBps(bytes32 namespaceId, uint16 newFeeBps) external onlyAdmin {
@@ -516,8 +596,9 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
             uint256 price = prices[i];
             if (price != NOT_FOR_SALE && price > type(uint128).max) revert InvalidPrices();
             bytes32 key = nameKeyFor(namespaceId, labels[i]);
-            _premiumSet[key] = true;
-            _premiumPrice[key] = price;
+            bytes32 slot = _overrideSlot(namespaceId, key);
+            _premiumSet[slot] = true;
+            _premiumPrice[slot] = price;
             emit PremiumPriceSet(namespaceId, key, labels[i], price, revision);
         }
     }
@@ -528,8 +609,9 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         uint64 revision = ++_policies[namespaceId].revision;
         for (uint256 i; i < count; ++i) {
             bytes32 key = nameKeyFor(namespaceId, labels[i]);
-            delete _premiumSet[key];
-            delete _premiumPrice[key];
+            bytes32 slot = _overrideSlot(namespaceId, key);
+            delete _premiumSet[slot];
+            delete _premiumPrice[slot];
             emit PremiumPriceCleared(namespaceId, key, labels[i], revision);
         }
     }
@@ -543,7 +625,7 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         uint64 revision = ++_policies[namespaceId].revision;
         for (uint256 i; i < count; ++i) {
             bytes32 key = nameKeyFor(namespaceId, labels[i]);
-            _reservations[key] = claimants[i];
+            _reservations[_overrideSlot(namespaceId, key)] = claimants[i];
             emit ReservationSet(namespaceId, key, labels[i], claimants[i], revision);
         }
     }
@@ -618,7 +700,7 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         if (previous == type(uint64).max || c.generation != previous + 1) revert RevisionMismatch();
         if (previous != 0 && _status(tokenIdFor(key, previous)) != Status.Released) revert Unavailable();
         if (_freeInitialPrice(c.namespaceId, key, bytes(c.label).length) != 0) revert NotFree();
-        address claimant = _reservations[key];
+        address claimant = _reservations[_overrideSlot(c.namespaceId, key)];
         if (claimant != address(0) && claimant != c.recipient) revert Reserved(claimant);
 
         Policy storage p = _policies[c.namespaceId];
@@ -692,7 +774,7 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         if (p.previous == type(uint64).max) revert Unavailable();
         if (p.previous != 0 && _status(tokenIdFor(p.key, p.previous)) != Status.Released) revert Unavailable();
 
-        address claimant = _reservations[p.key];
+        address claimant = _reservations[_overrideSlot(namespaceId, p.key)];
         if (claimant != address(0) && claimant != recipient) revert Reserved(claimant);
 
         p.primaryPrice = _primaryPriceFor(namespaceId, p.key, bytes(label).length);
@@ -872,12 +954,13 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
     {
         _authority(namespaceId);
         bytes32 key = nameKeyFor(namespaceId, label);
-        return (_premiumSet[key], _premiumPrice[key]);
+        bytes32 slot = _overrideSlot(namespaceId, key);
+        return (_premiumSet[slot], _premiumPrice[slot]);
     }
 
     function reservedFor(bytes32 namespaceId, string calldata label) external view returns (address) {
         _authority(namespaceId);
-        return _reservations[nameKeyFor(namespaceId, label)];
+        return _reservations[_overrideSlot(namespaceId, nameKeyFor(namespaceId, label))];
     }
 
     function available(bytes32 namespaceId, string calldata label) external view returns (bool) {
@@ -916,7 +999,7 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         q.scopeRevision = s.revision;
         q.scopeAuthorizationHash = s.authorizationHash;
         q.authorityValidUntil = a.validUntil;
-        q.reservedFor = _reservations[key];
+        q.reservedFor = _reservations[_overrideSlot(namespaceId, key)];
         q.initialPrice = _freeInitialPrice(namespaceId, key, len);
         q.paidPrice = _primaryPriceFor(namespaceId, key, len);
         q.renewalToken = paymentToken;
@@ -944,7 +1027,7 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         uint64 previous = _generations[key];
         q.status = previous == 0 ? Status.Unknown : _status(tokenIdFor(key, previous));
         q.generation = previous == type(uint64).max ? previous : previous + 1;
-        q.reservedFor = _reservations[key];
+        q.reservedFor = _reservations[_overrideSlot(namespaceId, key)];
         q.paymentToken = paymentToken;
         q.primaryPrice = _primaryPriceFor(namespaceId, key, bytes(label).length);
         q.annualRenewalPrice = sc.annualRenewalPrice;
@@ -1095,6 +1178,13 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         emit LengthPricesChanged(namespaceId, prices, revision);
     }
 
+    /// @dev Storage slot for per-label premium prices and reservations. It is
+    /// the plain name key until an admin operator replacement bumps the epoch.
+    function _overrideSlot(bytes32 namespaceId, bytes32 key) private view returns (bytes32) {
+        uint64 epoch = _overrideEpochs[namespaceId];
+        return epoch == 0 ? key : keccak256(abi.encode(key, epoch));
+    }
+
     function _lengthTierPrice(bytes32 namespaceId, uint256 length) private view returns (uint256) {
         uint256[] storage tiers = _lengthPrices[namespaceId];
         uint256 count = tiers.length;
@@ -1103,7 +1193,8 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
     }
 
     function _primaryPriceFor(bytes32 namespaceId, bytes32 key, uint256 length) private view returns (uint256) {
-        if (_premiumSet[key]) return _premiumPrice[key];
+        bytes32 slot = _overrideSlot(namespaceId, key);
+        if (_premiumSet[slot]) return _premiumPrice[slot];
         return _lengthTierPrice(namespaceId, length);
     }
 
@@ -1113,7 +1204,8 @@ contract SharedNameRegistryV4 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
     /// configured positive length tier (nonzero -> ineligible even when
     /// `salesEnabled` is false).
     function _freeInitialPrice(bytes32 namespaceId, bytes32 key, uint256 length) private view returns (uint256) {
-        if (_premiumSet[key]) return _premiumPrice[key];
+        bytes32 slot = _overrideSlot(namespaceId, key);
+        if (_premiumSet[slot]) return _premiumPrice[slot];
         uint256 tier = _lengthTierPrice(namespaceId, length);
         return tier == NOT_FOR_SALE ? 0 : tier;
     }

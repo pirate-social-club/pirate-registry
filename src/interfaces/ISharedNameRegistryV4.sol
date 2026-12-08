@@ -158,6 +158,21 @@ interface ISharedNameRegistryV4 {
     event MigrationCompleted(bytes32 indexed namespaceId, bytes32 indexed migrationManifestHash);
     event MaxAuthorityLifetimeSet(bytes32 indexed namespaceId, uint64 maxAuthorityLifetime);
     event NamespaceOperatorSet(bytes32 indexed namespaceId, address indexed operator);
+    event NamespaceOperatorProposed(
+        bytes32 indexed namespaceId, address indexed operator, address indexed pendingOperator
+    );
+    event NamespaceOperatorHandoverAccepted(
+        bytes32 indexed namespaceId, address indexed previousOperator, address indexed newOperator
+    );
+    event NamespaceOperatorProposalCleared(bytes32 indexed namespaceId, address indexed pendingOperator);
+    event NamespaceOperatorReplaced(
+        bytes32 indexed namespaceId,
+        address indexed newOperator,
+        address indexed newPayee,
+        uint256 annualRenewalPrice,
+        uint64 overrideEpoch,
+        uint64 policyRevision
+    );
     event NamespacePayeeSet(bytes32 indexed namespaceId, address indexed payee);
     event AnnualRenewalPriceSet(bytes32 indexed namespaceId, uint256 annualRenewalPrice, uint64 policyRevision);
     event PirateFeeBpsChanged(bytes32 indexed namespaceId, uint16 pirateFeeBps);
@@ -314,7 +329,16 @@ interface ISharedNameRegistryV4 {
     ) external;
     function setNamespaceIssuance(bytes32 namespaceId, bool enabled) external;
     function setMaxAuthorityLifetime(bytes32 namespaceId, uint64 maxLifetime) external;
-    function setNamespaceOperator(bytes32 namespaceId, address newOperator) external;
+    function setNamespaceOperator(
+        bytes32 namespaceId,
+        address newOperator,
+        address newPayee,
+        uint256 newAnnualRenewalPrice
+    ) external;
+    function proposeNamespaceOperator(bytes32 namespaceId, address newOperator) external;
+    function acceptNamespaceOperator(bytes32 namespaceId) external;
+    function cancelNamespaceOperatorProposal(bytes32 namespaceId) external;
+    function pendingNamespaceOperator(bytes32 namespaceId) external view returns (address);
     function setPirateFeeBps(bytes32 namespaceId, uint16 newFeeBps) external;
     function configurePolicy(bytes32 namespaceId, uint64 totalClaimLimit, uint8 minFreeLabelLength) external;
     function scopeAuthorizationHash(ScopeAuthorization calldata authorization) external view returns (bytes32);

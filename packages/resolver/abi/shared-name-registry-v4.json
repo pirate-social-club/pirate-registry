@@ -1,43 +1,43 @@
 {
   "schema": "pirate.shared-registry-v4-abi/1",
   "protocolVersion": 4,
-  "sourceSha256": "6ee9d19c6dde6723aa2f4f27674b93047bc01c17d22fd259b83212a64d074afc",
-  "abiSha256": "a289d75e4dc349f2aa9f52c98fb41972640f0554e2c0653b65f4658fe321767b",
-  "initCodeSha256": "e59448d22e0a2cc6b23ce2b1ca85d94f2c19af354cdc8a46f89ac732491f896f",
-  "runtimeTemplateSha256": "d05d46e2937b42bba69090c5d8bb26da66ba42c5ee3bea978c0a4c0edf60a8ab",
-  "initCodeBytes": 43375,
+  "sourceSha256": "a883748eeabecbba3003d141ec4385e818be7d77fc83a12750e027bde1f0e0fd",
+  "abiSha256": "861366b567d4d7118a97bc14f590e36012252e3a0e36adcf8af48394c711d7bb",
+  "initCodeSha256": "dc7541a3087a8d63f8ed0d27846090a556c440830f089ca359dd552b1307f525",
+  "runtimeTemplateSha256": "2d157523d06909de2002a23b1c5a879bffc12429f6d0966ea0a09649f94983c5",
+  "initCodeBytes": 45308,
   "constructorArgsBytes": 96,
-  "completeInitCodeBytes": 43471,
-  "runtimeBytes": 41835,
+  "completeInitCodeBytes": 45404,
+  "runtimeBytes": 43768,
   "immutables": {
     "paymentTokenOffsets": [
-      1981,
-      6678,
-      6957,
-      7512,
-      8569,
-      9473,
-      15114,
-      20625
+      2104,
+      7057,
+      7336,
+      7906,
+      9227,
+      10131,
+      16783,
+      22367
     ],
-    "domainSeparatorOffset": 30087,
-    "chainIdOffset": 30045,
-    "verifyingContractOffset": 30003,
-    "hashedNameOffset": 30168,
-    "hashedVersionOffset": 30208
+    "domainSeparatorOffset": 31928,
+    "chainIdOffset": 31886,
+    "verifyingContractOffset": 31844,
+    "hashedNameOffset": 32009,
+    "hashedVersionOffset": 32049
   },
   "sizes": {
-    "runtimeBytes": 41835,
+    "runtimeBytes": 43768,
     "megaEthMaxRuntimeBytes": 524288,
-    "runtimeMarginBytes": 482453,
-    "creationCodeBytes": 43375,
+    "runtimeMarginBytes": 480520,
+    "creationCodeBytes": 45308,
     "constructorArgsBytes": 96,
-    "completeInitCodeBytes": 43471,
+    "completeInitCodeBytes": 45404,
     "megaEthMaxInitCodeBytes": 548864,
-    "initCodeMarginBytes": 505393,
+    "initCodeMarginBytes": 503460,
     "ethereumEip170Bytes": 24576,
     "exceedsEthereumEip170": true,
-    "deltaVsEthereumEip170Bytes": 17259
+    "deltaVsEthereumEip170Bytes": 19192
   },
   "abi": [
     {
@@ -247,6 +247,19 @@
       "type": "function",
       "name": "acceptAdmin",
       "inputs": [],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "acceptNamespaceOperator",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ],
       "outputs": [],
       "stateMutability": "nonpayable"
     },
@@ -517,6 +530,19 @@
         }
       ],
       "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "cancelNamespaceOperatorProposal",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
     },
     {
       "type": "function",
@@ -1147,6 +1173,25 @@
     },
     {
       "type": "function",
+      "name": "pendingNamespaceOperator",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
       "name": "pirateOwed",
       "inputs": [],
       "outputs": [
@@ -1256,6 +1301,24 @@
         }
       ],
       "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "proposeNamespaceOperator",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        },
+        {
+          "name": "newOperator",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
     },
     {
       "type": "function",
@@ -2230,6 +2293,16 @@
           "name": "newOperator",
           "type": "address",
           "internalType": "address"
+        },
+        {
+          "name": "newPayee",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "newAnnualRenewalPrice",
+          "type": "uint256",
+          "internalType": "uint256"
         }
       ],
       "outputs": [],
@@ -3062,6 +3135,118 @@
           "type": "uint256",
           "indexed": false,
           "internalType": "uint256"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "NamespaceOperatorHandoverAccepted",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "bytes32"
+        },
+        {
+          "name": "previousOperator",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "newOperator",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "NamespaceOperatorProposalCleared",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "bytes32"
+        },
+        {
+          "name": "pendingOperator",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "NamespaceOperatorProposed",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "bytes32"
+        },
+        {
+          "name": "operator",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "pendingOperator",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "NamespaceOperatorReplaced",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "bytes32"
+        },
+        {
+          "name": "newOperator",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "newPayee",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "annualRenewalPrice",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        },
+        {
+          "name": "overrideEpoch",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "uint64"
+        },
+        {
+          "name": "policyRevision",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "uint64"
         }
       ],
       "anonymous": false

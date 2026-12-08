@@ -71,7 +71,8 @@ Four distinct roles exist; no role may escalate into another.
    admits namespaces (`registerNamespace`), attests and switches namespace
    authority (`attestNamespace`, `rebindNamespace`, `setNamespaceIssuance`,
    `setMaxAuthorityLifetime`), assigns or clears namespace operators
-   (`setNamespaceOperator`), lowers `pirateFeeBps` (`setPirateFeeBps`),
+   (`setNamespaceOperator`, which also resets what the previous operator left
+   live, see role 3), lowers `pirateFeeBps` (`setPirateFeeBps`),
    configures free-claim policy (`configurePolicy`), authorizes and revokes
    free-claim scopes (`authorizeScope`, `revokeScope`), imports pre-opening
    holders (`importNames`), and sets `treasury` and `refresher`.
@@ -83,7 +84,25 @@ Four distinct roles exist; no role may escalate into another.
    funds or alter governance.
 3. Namespace `operator` (one address per namespace, set at `registerNamespace`
    or via `setNamespaceOperator`, automatically cleared to `address(0)` when
-   an existing `authorizationHash` changes in `rebindNamespace`): may call
+   an existing `authorizationHash` changes in `rebindNamespace`): may hand its
+   own role to a new key without a Pirate admin transaction through
+   `proposeNamespaceOperator` (current operator only) and
+   `acceptNamespaceOperator` (the proposed address only). The proposer keeps
+   all powers until acceptance, a later proposal replaces an earlier one, and
+   the current operator or the admin can withdraw it with
+   `cancelNamespaceOperatorProposal`. A voluntary handover keeps the payee,
+   prices, reservations and sales switch as they are, because the operator
+   chose its successor; the successor should read `saleConfig` before
+   accepting. `rebindNamespace` and `setNamespaceOperator` both clear a pending
+   proposal. An admin `setNamespaceOperator(namespaceId, newOperator, newPayee,
+   newAnnualRenewalPrice)` never leaves the old operator's configuration live:
+   it switches sales off, sets the admin-supplied payee and annual renewal
+   price, restores the length tiers to `[NOT_FOR_SALE]`, makes earlier
+   per-label premium prices and reservations stop applying, and bumps the
+   policy revision. The new operator must set its own policy and call
+   `setSalesEnabled`. Credits already owed to the old payee stay withdrawable
+   by that payee, and issued names keep their locked renewal prices. The
+   operator may call
    `setLengthPrices`, `setPrice`, `setPremiumPrices`, `clearPremiumPrices`,
    `setReservations`, `setSalesEnabled`, `setNamespacePayee` and
    `setAnnualRenewalPrice` for its own namespace only, without a Pirate admin
