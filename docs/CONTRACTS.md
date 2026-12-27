@@ -42,3 +42,14 @@ shared issuance until that migration is implemented and accepted.
 Historical verification stays pinned to the original source. A new address or
 an equal label cannot replace proof of old ownership or transaction consumption.
 Deployment records and older source remain unchanged by this inventory.
+
+## SharedNameRegistryV5
+
+`SharedNameRegistryV5` (`src/SharedNameRegistryV5.sol`, `docs/shared-name-scope-v5.md`)
+is the mainnet-target shared registry extending V4 with on-chain visible character
+counting for `xn--` emoji names (`src/NameLabel.sol`), multi-script `xn--` TLD
+admission (`src/SharedNameKeysV5.sol`), brand-neutral `Community Names` (`NAMES`)
+EIP-712 v5 metadata and 390x390 SVG cards (`src/SharedNameMetadataV5.sol`), an
+operator-scoped delegated seller door (`setSeller` and `sell`) for future auctions
+and alternate-currency sales, and a 730-day `MAX_AUTHORITY_LIFETIME` ceiling. All
+V2, V3, and V4 files stay untouched and pinned.
