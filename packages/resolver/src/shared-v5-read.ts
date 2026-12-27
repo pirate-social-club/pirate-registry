@@ -25,6 +25,8 @@ export interface V5NamespaceContext {
   authority: AuthorityV5;
 }
 
+/** The owner checks live external HNS delegation and registry identity proof
+ * against the exact source target. finish rechecks that external anchor. */
 export interface V5NamespaceProofPort {
   verifyNamespace(context: V5NamespaceContext): Promise<{
     namespaceAuthorizationHash: Hex;
@@ -33,6 +35,8 @@ export interface V5NamespaceProofPort {
   }>;
 }
 
+/** The owner authenticates canonical Directory, installation, controller
+ * consent and configuration against the same namespace authorization. */
 export interface V5ScopeProofPort extends V5NamespaceProofPort {
   verifyScope(context: V5NamespaceContext & { authorization: ScopeAuthorizationV5 }): Promise<{
     evidenceHash: Hex;
@@ -42,6 +46,7 @@ export interface V5ScopeProofPort extends V5NamespaceProofPort {
 }
 
 function read<T>(v: Verified, method: string, args: readonly unknown[]): Promise<T> {
+  // The decoder uses the exact full ABI authenticated by verifySharedSourceV5.
   return v.reader.read(v.source.registry, v.abi, method, args) as Promise<T>;
 }
 
@@ -49,6 +54,8 @@ function beforeExpiry(current: bigint, expiry: bigint) {
   requireShared(typeof expiry === 'bigint' && current < expiry, 'authority_stale', 'V5 proof expired');
 }
 
+/** Resolution checks live external HNS delegation and registry identity,
+ * never gating active-name resolution on on-chain issuance attestation expiry. */
 async function resolutionNamespaceContext(v: Verified, tld: string, proofs: V5NamespaceProofPort) {
   const namespaceId = sharedNamespaceIdForV5(tld);
   const authority = await read<AuthorityV5>(v, 'authority', [namespaceId]);
@@ -72,6 +79,10 @@ async function resolutionNamespaceContext(v: Verified, tld: string, proofs: V5Na
   };
 }
 
+/** Issuance preflight requires both fresh on-chain authority attestation and
+ * fresh external namespace proof. Lowering `maxAuthorityLifetime` governs
+ * future observations only, so an already-attested window is bounded by the
+ * contract's 730-day `MAX_AUTHORITY_LIFETIME` ceiling to match on-chain rules. */
 async function issuanceNamespaceContext(v: Verified, tld: string, proofs: V5NamespaceProofPort) {
   const ns = await resolutionNamespaceContext(v, tld, proofs);
   const { authority } = ns.context;
@@ -95,7 +106,9 @@ async function issuanceNamespaceContext(v: Verified, tld: string, proofs: V5Name
   };
 }
 
-export async function quoteScopeClaimV5(options: SharedV5SourceOptions, input: {
+/** Contract quote and authorization from one safe block. It conveys no
+ * authority to allocate a nonce, sign, submit or replace a claim. */
+export async function quoteScopeClaim(options: SharedV5SourceOptions, input: {
   tld: string;
   label: string;
   authorization: ScopeAuthorizationV5;
@@ -161,6 +174,8 @@ export async function quoteScopeClaimV5(options: SharedV5SourceOptions, input: {
   };
 }
 
+/** Resolve an active V5 name independently of on-chain issuance attestation
+ * expiry. Live external HNS delegation proof and token expiry bound DNS TTL. */
 export async function resolveSharedNameV5(options: SharedV5SourceOptions, input: {
   name: string;
   dnsTypes?: DnsType[];

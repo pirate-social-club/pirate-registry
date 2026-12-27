@@ -21,11 +21,11 @@ import {
   sharedRegistryV5Abi, sharedRegistryV5Build, sharedRegistryV5Sizes,
 } from '../packages/resolver/src/shared-v5-build.ts';
 import {
-  quoteScopeClaimV5, resolveSharedNameV5, type V5ScopeProofPort,
+  quoteScopeClaim, resolveSharedNameV5, type V5ScopeProofPort,
 } from '../packages/resolver/src/shared-v5-read.ts';
 import { sharedSourceSha256V5, verifySharedSourceV5 } from '../packages/resolver/src/shared-v5-source.ts';
 import {
-  claimTypedDataV5, launchDefaultAnnualRenewalPriceV5, prepareSharedClaimV5, type ScopeAuthorizationV5,
+  claimTypedDataV5, launchDefaultAnnualRenewalPrice, prepareSharedClaimV5, type ScopeAuthorizationV5,
 } from '../packages/sdk/src/shared-names-v5.ts';
 import { reconcileSharedClaimV5 } from '../packages/sdk/src/shared-v5-receipts.ts';
 
@@ -229,7 +229,7 @@ async function main() {
     const waveAuthHash = keccak256(stringToHex('hns-wave-auth'));
     const cyrillicAuthHash = keccak256(stringToHex('hns-cyrillic-auth'));
     const communityId = keccak256(stringToHex('community-v5-acceptance'));
-    const renewalPrice = launchDefaultAnnualRenewalPriceV5(6);
+    const renewalPrice = launchDefaultAnnualRenewalPrice(6);
     const now0 = await currentNow();
 
     // Admit emoji TLD (xn--qg8h) with 730-day authority lifetime!
@@ -282,7 +282,7 @@ async function main() {
     // Claim 8-emoji name + 63-byte longest emoji name on emoji TLD, and plain name on Cyrillic TLD.
     const claimAndVerify = async (tld: string, scopeAuth: ScopeAuthorizationV5, authHash: Hex, label: string, tag: string) => {
       const opts = await sourceOptions();
-      const quoted = await quoteScopeClaimV5(opts, { tld, label, authorization: scopeAuth },
+      const quoted = await quoteScopeClaim(opts, { tld, label, authorization: scopeAuth },
         makeProofs(authHash, opts.now() + 3600n, scopeAuth.evidenceHash));
       const prepared = prepareSharedClaimV5(v5Artifact.abi, quoted.preparationSource, quoted.snapshot, quoted.authorization,
         { requestId: keccak256(stringToHex(tag)), label, recipient: memberA.address }, quoted.observedAt,
@@ -304,7 +304,7 @@ async function main() {
         signed: { raw, hash: txHash, sender: submitter.address, nonce, route: 'direct' },
       }, async () => {});
       assert.equal(rec.state, 'consumed');
-      return rec.tokenId!;
+      return rec.original.tokenId;
     };
 
     const eightEmojiToken = await claimAndVerify(waveTld, waveScopeAuth, waveAuthHash, 'xn--1-2sn360a5p05cja68nfd94cbwhy35e', 'req-8emoji');

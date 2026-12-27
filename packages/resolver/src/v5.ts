@@ -10,6 +10,6 @@ export {
   type SharedRegistrySourceV5, type SharedV5SourceOptions,
 } from './shared-v5-source.ts';
 export {
-  quoteScopeClaimV5, resolveSharedNameV5,
+  quoteScopeClaim, resolveSharedNameV5,
   type V5NamespaceContext, type V5NamespaceProofPort, type V5ScopeProofPort,
 } from './shared-v5-read.ts';

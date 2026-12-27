@@ -3,6 +3,8 @@ pragma solidity 0.8.30;
 
 import {Test} from "forge-std/Test.sol";
 import {NameLabel} from "../../src/NameLabel.sol";
+import {SharedNameMetadataV5} from "../../src/SharedNameMetadataV5.sol";
+import {ISharedNameRegistryV5} from "../../src/interfaces/ISharedNameRegistryV5.sol";
 
 contract NameLabelHarnessV5 {
     function visibleLength(string calldata s) external pure returns (uint256) {
@@ -11,6 +13,10 @@ contract NameLabelHarnessV5 {
 
     function display(string calldata s) external pure returns (string memory) {
         return NameLabel.display(bytes(s));
+    }
+
+    function render(string calldata label, string calldata tld) external pure returns (string memory) {
+        return SharedNameMetadataV5.render(label, tld, 1_800_000_000, ISharedNameRegistryV5.Status.Active);
     }
 }
 
@@ -29,10 +35,160 @@ contract NameLabelCasesV5Test is Test {
         }
     }
 
-    function _verifyPacked(bytes memory data) private view returns (uint256 accepted, uint256 refused) {
+    function _b64Value(uint8 c) private pure returns (uint8) {
+        if (c >= 0x41 && c <= 0x5a) return c - 0x41; // A-Z
+        if (c >= 0x61 && c <= 0x7a) return c - 0x47; // a-z
+        if (c >= 0x30 && c <= 0x39) return c + 4; // 0-9
+        if (c == 0x2b) return 62; // +
+        if (c == 0x2f) return 63; // /
+        revert("invalid_base64_char");
+    }
+
+    function _decodeBase64(bytes memory input, uint256 start) private pure returns (bytes memory out) {
+        uint256 len = input.length - start;
+        require(len > 0 && len % 4 == 0, "invalid_base64_len");
+        uint256 pad;
+        if (input[input.length - 1] == "=") ++pad;
+        if (input[input.length - 2] == "=") ++pad;
+        out = new bytes((len / 4) * 3 - pad);
+        uint256 o;
+        for (uint256 i = start; i < input.length; i += 4) {
+            uint256 a = _b64Value(uint8(input[i]));
+            uint256 b = _b64Value(uint8(input[i + 1]));
+            uint256 c = input[i + 2] == "=" ? 0 : _b64Value(uint8(input[i + 2]));
+            uint256 d = input[i + 3] == "=" ? 0 : _b64Value(uint8(input[i + 3]));
+            uint256 triple = (a << 18) | (b << 12) | (c << 6) | d;
+            out[o++] = bytes1(uint8((triple >> 16) & 0xff));
+            if (o < out.length) out[o++] = bytes1(uint8((triple >> 8) & 0xff));
+            if (o < out.length) out[o++] = bytes1(uint8(triple & 0xff));
+        }
+    }
+
+    function _startsWith(bytes memory data, bytes memory prefix) private pure returns (bool) {
+        if (data.length < prefix.length) return false;
+        for (uint256 i; i < prefix.length; ++i) {
+            if (data[i] != prefix[i]) return false;
+        }
+        return true;
+    }
+
+    function _endsWith(bytes memory data, bytes memory suffix) private pure returns (bool) {
+        if (data.length < suffix.length) return false;
+        uint256 off = data.length - suffix.length;
+        for (uint256 i; i < suffix.length; ++i) {
+            if (data[off + i] != suffix[i]) return false;
+        }
+        return true;
+    }
+
+    function _isXmlNameStart(uint8 b) private pure returns (bool) {
+        return (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a) || b == 0x5f;
+    }
+
+    function _isXmlNameChar(uint8 b) private pure returns (bool) {
+        return _isXmlNameStart(b) || (b >= 0x30 && b <= 0x39) || b == 0x2d || b == 0x3a;
+    }
+
+    function _assertStrictValidSvgXml(bytes memory svg) private pure {
+        assertTrue(_startsWith(svg, "<svg "), "svg_root_start");
+        assertTrue(_endsWith(svg, "</svg>"), "svg_root_end");
+        bytes32[16] memory stack;
+        uint256 depth;
+        uint256 i;
+        uint256 n = svg.length;
+        while (i < n) {
+            if (svg[i] == "<") {
+                uint256 close = i + 1;
+                while (close < n && svg[close] != ">") {
+                    assertTrue(svg[close] != "<", "nested_lt_in_tag");
+                    ++close;
+                }
+                assertTrue(close < n, "unclosed_xml_tag");
+                uint256 pos = i + 1;
+                if (pos < close && svg[pos] == "/") {
+                    ++pos;
+                    uint256 nameStart = pos;
+                    assertTrue(pos < close && _isXmlNameStart(uint8(svg[pos])), "bad_close_name");
+                    while (pos < close && _isXmlNameChar(uint8(svg[pos]))) ++pos;
+                    assertEq(pos, close, "trailing_in_close_tag");
+                    bytes32 tagHash;
+                    assembly {
+                        tagHash := keccak256(add(add(svg, 0x20), nameStart), sub(pos, nameStart))
+                    }
+                    assertTrue(depth > 0, "xml_stack_underflow");
+                    --depth;
+                    assertEq(stack[depth], tagHash, "xml_tag_mismatch");
+                } else {
+                    bool selfClosing = close > pos && svg[close - 1] == "/";
+                    uint256 limit = selfClosing ? close - 1 : close;
+                    uint256 nameStart = pos;
+                    assertTrue(pos < limit && _isXmlNameStart(uint8(svg[pos])), "bad_open_name");
+                    while (pos < limit && _isXmlNameChar(uint8(svg[pos]))) ++pos;
+                    bytes32 tagHash;
+                    assembly {
+                        tagHash := keccak256(add(add(svg, 0x20), nameStart), sub(pos, nameStart))
+                    }
+                    while (pos < limit) {
+                        assertTrue(svg[pos] == " ", "expected_attr_space");
+                        while (pos < limit && svg[pos] == " ") ++pos;
+                        if (pos == limit) break;
+                        assertTrue(_isXmlNameStart(uint8(svg[pos])), "bad_attr_name");
+                        while (pos < limit && _isXmlNameChar(uint8(svg[pos]))) ++pos;
+                        assertTrue(pos + 2 < limit && svg[pos] == "=" && svg[pos + 1] == '"', "bad_attr_eq_quote");
+                        pos += 2;
+                        while (pos < limit && svg[pos] != '"') {
+                            uint8 ab = uint8(svg[pos]);
+                            assertTrue(
+                                ab >= 0x20 && ab != 0x7f && ab != 0x3c && ab != 0x3e && ab != 0x26, "bad_attr_val"
+                            );
+                            ++pos;
+                        }
+                        assertTrue(pos < limit && svg[pos] == '"', "unclosed_attr_quote");
+                        ++pos;
+                    }
+                    if (!selfClosing) {
+                        assertTrue(depth < 16, "xml_depth_overflow");
+                        stack[depth++] = tagHash;
+                    }
+                }
+                i = close + 1;
+            } else {
+                uint8 tb = uint8(svg[i]);
+                assertTrue(tb >= 0x20 && tb != 0x7f && tb != 0x3e && tb != 0x26, "bad_xml_text");
+                ++i;
+            }
+        }
+        assertEq(depth, 0, "unclosed_xml_elements");
+    }
+
+    function _verifyRenderedJsonAndXml(string memory label, string memory wantDisp) private view {
+        string memory uri = h.render(label, "harbor");
+        bytes memory uriBytes = bytes(uri);
+        bytes memory jsonPrefix = "data:application/json;base64,";
+        assertTrue(_startsWith(uriBytes, jsonPrefix), "json_data_uri_prefix");
+        string memory jsonText = string(_decodeBase64(uriBytes, jsonPrefix.length));
+        assertEq(vm.parseJsonString(jsonText, ".name"), string.concat(wantDisp, ".harbor"), label);
+        assertEq(vm.parseJsonString(jsonText, ".description"), string.concat(wantDisp, ".harbor on Handshake."), label);
+        string memory imageUri = vm.parseJsonString(jsonText, ".image");
+        bytes memory imageBytes = bytes(imageUri);
+        bytes memory svgPrefix = "data:image/svg+xml;base64,";
+        assertTrue(_startsWith(imageBytes, svgPrefix), "svg_data_uri_prefix");
+        bytes memory svg = _decodeBase64(imageBytes, svgPrefix.length);
+        _assertStrictValidSvgXml(svg);
+    }
+
+    function _verifyPacked(bytes memory data, bool checkRender)
+        private
+        view
+        returns (uint256 accepted, uint256 refused)
+    {
         uint256 p;
         uint256 n = data.length;
         while (p < n) {
+            uint256 free;
+            assembly {
+                free := mload(0x40)
+            }
             uint256 lLen = uint8(data[p++]);
             bytes memory label = new bytes(lLen);
             for (uint256 i; i < lLen; ++i) {
@@ -51,7 +207,13 @@ contract NameLabelCasesV5Test is Test {
                 ++refused;
             } else {
                 _assertJsonAndXmlSafe(bytes(shown));
+                if (checkRender) {
+                    _verifyRenderedJsonAndXml(string(label), shown);
+                }
                 ++accepted;
+            }
+            assembly {
+                mstore(0x40, free)
             }
         }
     }
@@ -61,42 +223,42 @@ contract NameLabelCasesV5Test is Test {
         uint256 accepted;
         uint256 refused;
         {
-            (uint256 a, uint256 r) = _verifyPacked(_chunk0());
+            (uint256 a, uint256 r) = _verifyPacked(_chunk0(), true);
             accepted += a;
             refused += r;
         }
         {
-            (uint256 a, uint256 r) = _verifyPacked(_chunk1());
+            (uint256 a, uint256 r) = _verifyPacked(_chunk1(), true);
             accepted += a;
             refused += r;
         }
         {
-            (uint256 a, uint256 r) = _verifyPacked(_chunk2());
+            (uint256 a, uint256 r) = _verifyPacked(_chunk2(), true);
             accepted += a;
             refused += r;
         }
         {
-            (uint256 a, uint256 r) = _verifyPacked(_chunk3());
+            (uint256 a, uint256 r) = _verifyPacked(_chunk3(), true);
             accepted += a;
             refused += r;
         }
         {
-            (uint256 a, uint256 r) = _verifyPacked(_chunk4());
+            (uint256 a, uint256 r) = _verifyPacked(_chunk4(), true);
             accepted += a;
             refused += r;
         }
         {
-            (uint256 a, uint256 r) = _verifyPacked(_chunk5());
+            (uint256 a, uint256 r) = _verifyPacked(_chunk5(), true);
             accepted += a;
             refused += r;
         }
         {
-            (uint256 a, uint256 r) = _verifyPacked(_chunk6());
+            (uint256 a, uint256 r) = _verifyPacked(_chunk6(), true);
             accepted += a;
             refused += r;
         }
         {
-            (uint256 a, uint256 r) = _verifyPacked(_chunk7());
+            (uint256 a, uint256 r) = _verifyPacked(_chunk7(), true);
             accepted += a;
             refused += r;
         }

@@ -20,6 +20,9 @@ export interface SharedV5RecoveryOriginal {
     nonce: number;
   } & ({ route: 'direct' } | { route: 'gateway'; gatewaySelectionSha256: string });
 }
+/** The gateway owner authenticates the selected gateway and its exact outer
+ * transaction, then returns the registry calldata for this single claim.
+ * This port neither broadcasts nor substitutes a different operation. */
 export interface SharedV5GatewayRecoveryPort {
   verifyOriginalGatewayCall(input: {
     source: SharedRegistrySourceV5;
@@ -44,10 +47,14 @@ interface ClaimEvent {
   annualRenewalPrice: bigint;
 }
 
+/** Verify historical consumption independently of current HNS and ownership.
+ * A relay may consume the exact claim in another transaction. It does not
+ * confirm the original signed transaction or authorize releasing its nonce. */
 export async function reconcileSharedClaimV5(options: SharedV5SourceOptions,
   original: SharedV5RecoveryOriginal, authorizeRecovery: (original: SharedV5RecoveryOriginal) => Promise<void>,
   gateway?: SharedV5GatewayRecoveryPort) {
   const saved = structuredClone(original);
+  // Own a single original before any asynchronous authorization or RPC.
   await authorizeRecovery(structuredClone(saved));
   const { prepared: op, signed } = saved;
   requireShared(op.schema === 'pirate.member-name-claim/5' && op.transactionReady === false,
@@ -151,21 +158,21 @@ export async function reconcileSharedClaimV5(options: SharedV5SourceOptions,
     && receipt.blockHash === claimBlock.hash && receipt.blockNumber === claimBlock.number,
     'receipt_reorg', 'V5 claim transaction is not canonical and successful');
   const matching = receipt.logs.filter(log => !log.removed && getAddress(log.address) === source.registry
-    && log.logIndex === event.logIndex && log.topics[0] === event.topics[0]
-    && log.topics[1] === event.topics[1] && log.topics[2] === event.topics[2] && log.topics[3] === event.topics[3]
-    && log.data === event.data);
-  requireShared(matching.length === 1, 'receipt_mismatch', 'canonical V5 receipt does not contain the claim event');
+    && log.transactionHash === event.transactionHash && log.blockHash === claimBlock.hash
+    && log.blockNumber === claimBlock.number && log.logIndex === event.logIndex && log.data === event.data
+    && log.topics.length === event.topics.length && log.topics.every((topic, i) => topic === event.topics[i]));
+  requireShared(matching.length === 1, 'receipt_mismatch', 'V5 claim log absent from successful receipt');
+  const canonical = await reader.client.getBlock({ blockNumber: recorded.blockNumber });
+  requireShared(canonical.number === claimBlock.number && canonical.hash === claimBlock.hash
+    && canonical.timestamp === claimBlock.timestamp, 'receipt_reorg', 'V5 claim block changed during recovery');
   await v.finish();
   return {
-    ...provenance,
-    state: 'consumed' as const,
-    transactionHash: event.transactionHash,
-    blockNumber: claimBlock.number,
-    blockHash: claimBlock.hash,
-    tokenId,
-    generation: c.generation,
-    expiry: args.expiry,
-    annualRenewalPrice: args.annualRenewalPrice,
-    originalTransactionConfirmed: signed ? event.transactionHash === signed.hash : undefined,
+    ...provenance, state: 'consumed' as const, transactionHash: receipt.transactionHash,
+    transactionHashChanged: signed !== undefined && signed.hash !== receipt.transactionHash,
+    original: {
+      tokenId, generation: c.generation, recipient: getAddress(c.recipient), expiry: args.expiry,
+      annualRenewalPrice: args.annualRenewalPrice, renewalToken: source.constructor.paymentToken,
+    },
+    claimBlock: { number: recorded.blockNumber, hash: claimBlock.hash }, resolutionEligibility: 'not-checked' as const,
   };
 }

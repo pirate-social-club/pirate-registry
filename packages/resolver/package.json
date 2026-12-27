@@ -7,7 +7,9 @@
   "exports": {
     ".": "./src/index.ts",
     "./v4": "./src/v4.ts",
-    "./abi/v4": "./abi/shared-name-registry-v4.json"
+    "./abi/v4": "./abi/shared-name-registry-v4.json",
+    "./v5": "./src/v5.ts",
+    "./abi/v5": "./abi/shared-name-registry-v5.json"
   },
   "dependencies": {
     "dns-packet": "5.6.1",

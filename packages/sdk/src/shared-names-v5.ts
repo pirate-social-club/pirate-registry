@@ -5,7 +5,10 @@ import { requireCanonicalSharedLabelV5 } from '../../resolver/src/shared-keys-v5
 
 const MAX_AUTHORITY_LIFETIME = 730n * 86400n;
 
-export function launchDefaultAnnualRenewalPriceV5(tokenDecimals: number): bigint {
+/** Launch default annual renewal rate (~$0.10/year) in a dollar-denominated
+ * ERC-20 payment token's native units, using explicit token decimals (no
+ * on-chain USD oracle). For 6-decimal USDC/USDM this returns 100_000n. */
+export function launchDefaultAnnualRenewalPrice(tokenDecimals: number): bigint {
   requireV5(Number.isInteger(tokenDecimals) && tokenDecimals >= 1 && tokenDecimals <= 18, 'v5_token_decimals');
   return 10n ** BigInt(tokenDecimals - 1);
 }
@@ -30,6 +33,7 @@ export interface ScopeStateV5 {
   namespaceAuthorizationHash: Hex;
   namespaceAuthorizationRevision: bigint;
 }
+/** Selection from an externally verified V5 source profile, not a verifier. */
 export interface SharedV5SourceSelection {
   schema: 'pirate.shared-registry-v5-preparation/1';
   protocolVersion: 5;
@@ -181,6 +185,12 @@ export function claimTypedDataV5(abi: Abi, source: SharedV5SourceSelection, clai
   };
 }
 
+/**
+ * Pure preflight over an already source-verified, canonical safe-block snapshot.
+ * Each snapshot is bound to its exact quoted `label` and verified external
+ * `namespace` and `scope` proof deadlines. The caller must revalidate source,
+ * evidence and time before signing/submission.
+ */
 export function prepareSharedClaimV5(abi: Abi, source: SharedV5SourceSelection,
   snapshot: SharedV5QuoteSnapshot, authorization: ScopeAuthorizationV5,
   input: { requestId: Hex; label: string; recipient: Address }, now: bigint, timing: SharedV5Timing) {
@@ -238,28 +248,26 @@ export function prepareSharedClaimV5(abi: Abi, source: SharedV5SourceSelection,
   requireV5(budgets.every(value => Number.isSafeInteger(value) && value > 0) && total <= 900, 'v5_timing');
   const verifiedValidUntil = [authority.validUntil, externalValidUntil.namespace, externalValidUntil.scope]
     .reduce((minimum, value) => value < minimum ? value : minimum);
-  const deadline = now + BigInt(total);
-  requireV5(deadline <= verifiedValidUntil, 'v5_authority_window');
-  const claim: FreeClaimV5 = {
-    requestId: input.requestId, communityId: authorization.communityId, namespaceId: authorization.namespaceId,
-    label: input.label, recipient, generation: quote.generation,
-    authorityRevision: quote.authorityRevision, policyRevision: quote.policyRevision,
-    scopeRevision: quote.scopeRevision, scopeAuthorizationHash: authorizationHash,
-    issuedAt: now, deadline, years_: 1, maxCost: 0n,
-  };
-  const requestHash = hashTypedData(claimTypedDataV5(abi, source, claim));
-  return {
-    schema: 'pirate.member-name-claim/5' as const,
-    transactionReady: false as const,
-    source: structuredClone(source),
-    authorization: structuredClone(authorization),
-    claim,
-    requestHash,
-    renewalToken: getAddress(quote.renewalToken),
-    annualRenewalPrice: quote.annualRenewalPrice,
-    submitter: getAddress(scope.submitter),
-    grantSigner: getAddress(scope.grantSigner),
-    preparedAt: now,
+  const deadline = [block.timestamp + 900n, verifiedValidUntil - 1n]
+    .reduce((minimum, value) => value < minimum ? value : minimum);
+  requireV5(deadline - now >= BigInt(total), 'v5_claim_window_insufficient');
+  const claim: Readonly<FreeClaimV5> = Object.freeze({
+    requestId: input.requestId,
+    communityId: authorization.communityId, namespaceId: authorization.namespaceId, label: snapshot.label,
+    recipient, generation: quote.generation, authorityRevision: quote.authorityRevision,
+    policyRevision: quote.policyRevision, scopeRevision: scope.revision, scopeAuthorizationHash: authorizationHash,
+    issuedAt: block.timestamp, deadline, years_: 1, maxCost: 0n,
+  });
+  return Object.freeze({
+    schema: 'pirate.member-name-claim/5' as const, transactionReady: false as const,
+    source: Object.freeze({ ...source }), authorization: Object.freeze({ ...authorization }), claim,
+    requestHash: hashTypedData(claimTypedDataV5(abi, source, claim)),
+    quoteBlock: Object.freeze({ ...block }), renewalToken: getAddress(quote.renewalToken),
+    annualRenewalPrice: quote.annualRenewalPrice, authorityValidUntil: authority.validUntil,
     verifiedValidUntil,
-  };
+    externalValidUntil: Object.freeze({ ...externalValidUntil }),
+    grantSigner: getAddress(scope.grantSigner),
+    timing: Object.freeze({ ...timing }),
+    submitBy: deadline - BigInt(timing.inclusionMarginSeconds),
+  });
 }
