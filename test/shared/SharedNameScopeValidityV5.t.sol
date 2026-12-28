@@ -599,7 +599,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
                 validUntil: a.validUntil,
                 submitBy: obs + 600,
                 checkerEpoch: registry.checkerEpoch(),
-                expectedRevision: a.revision
+                expectedRevision: a.bindingRevision
             });
             bytes[] memory sigs = _signAttestation1(sameObs);
             vm.expectRevert(IShared.InvalidAttestation.selector);
@@ -621,7 +621,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
                 validUntil: now_ + 10 days,
                 submitBy: now_ + 600,
                 checkerEpoch: registry.checkerEpoch(),
-                expectedRevision: a.revision
+                expectedRevision: a.bindingRevision
             });
             bytes[] memory sigs = _signAttestation1(att);
             vm.expectRevert(IShared.InvalidAttestation.selector);
@@ -640,7 +640,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
                 validUntil: now_ + 10 days,
                 submitBy: now_ + 600,
                 checkerEpoch: registry.checkerEpoch(),
-                expectedRevision: a.revision
+                expectedRevision: a.bindingRevision
             });
             bytes[] memory sigs = _signAttestation1(att);
             vm.expectRevert(IShared.InvalidAttestation.selector);
@@ -659,7 +659,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
                 validUntil: now_ + 10 days,
                 submitBy: now_ + 600,
                 checkerEpoch: registry.checkerEpoch(),
-                expectedRevision: a.revision
+                expectedRevision: a.bindingRevision
             });
             bytes[] memory sigs = _signAttestation1(att);
             vm.expectRevert(IShared.InvalidAttestation.selector);
@@ -678,7 +678,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
                 validUntil: a.validUntil - 1,
                 submitBy: now_ + 600,
                 checkerEpoch: registry.checkerEpoch(),
-                expectedRevision: a.revision
+                expectedRevision: a.bindingRevision
             });
             bytes[] memory sigs = _signAttestation1(att);
             vm.expectRevert(IShared.InvalidAttestation.selector);
@@ -697,7 +697,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
                 validUntil: now_ + 30 days + 1,
                 submitBy: now_ + 600,
                 checkerEpoch: registry.checkerEpoch(),
-                expectedRevision: a.revision
+                expectedRevision: a.bindingRevision
             });
             bytes[] memory sigs = _signAttestation1(att);
             vm.expectRevert(IShared.InvalidAttestation.selector);

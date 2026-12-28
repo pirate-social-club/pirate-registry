@@ -94,6 +94,7 @@ contract MoneyTest is Test {
     uint256 platform;
     uint256 gifts;
     uint256 highSellSuccesses;
+    uint256 claimAfterSwitchSuccesses;
     mapping(string => uint256) yes;
     mapping(string => uint256) no;
     string[] kinds;
@@ -408,6 +409,7 @@ contract MoneyTest is Test {
         go("claimFreeName", submitter, abi.encodeCall(Reg.claimFreeName, (c, abi.encodePacked(a, b, v))), want);
         if (ok) {
             tlds[t].claims++;
+            if (tlds[t].authRev > 1) claimAfterSwitchSuccesses++;
             issued();
         }
     }
@@ -505,7 +507,7 @@ contract MoneyTest is Test {
         bool isAdmin = a == admin;
         bool live = isLiveAuthority();
         uint256 x;
-        if (c <= 2 || c >= 20) {
+        if (c <= 2 || (c >= 20 && c <= 22)) {
             address s = r(5) == 0 ? by : all[4 + r(2)];
             bool on = r(4) != 0;
             go("setSeller", o, abi.encodeCall(Reg.setSeller, (ids[t], s, on)), isOp && (!on || live));
@@ -826,12 +828,19 @@ contract MoneyTest is Test {
             console2.log(kinds[i], yes[kinds[i]], no[kinds[i]]);
         }
         console2.log("highSellSuccesses", highSellSuccesses);
+        console2.log("claimAfterSwitchSuccesses", claimAfterSwitchSuccesses);
         if (n >= 1000) {
             assertGt(yes["gift"], 0, "fixed run must exercise successful gifts");
             assertGt(yes["exportToken"], 0, "fixed run must exercise successful exports");
             assertGt(highSellSuccesses, 0, "fixed run must exercise sales above uint128.max");
             assertGt(yes["setNamespaceIssuance, off"], 0, "fixed run must exercise switching issuance off");
             assertGt(yes["setNamespaceIssuance, on"], 0, "fixed run must exercise switching issuance on");
+            assertGt(yes["authorizeScope"], 0, "fixed run must exercise scope reauthorization");
+            assertGt(
+                claimAfterSwitchSuccesses,
+                0,
+                "fixed run must exercise free claim after switch and scope reauthorization"
+            );
         }
     }
 }
