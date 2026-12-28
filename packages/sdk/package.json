@@ -6,7 +6,8 @@
   "description": "Operator and buyer transactions plus the pirate-registry CLI.",
   "exports": {
     ".": "./src/index.ts",
-    "./v4": "./src/v4.ts"
+    "./v4": "./src/v4.ts",
+    "./v5": "./src/v5.ts"
   },
   "bin": { "pirate-registry": "./src/cli.ts" },
   "dependencies": {
