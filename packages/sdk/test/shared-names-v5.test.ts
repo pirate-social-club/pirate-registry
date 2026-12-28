@@ -46,7 +46,7 @@ function fixture() {
       controller: '0x6666666666666666666666666666666666666666',
       authorizationHash: authorization.namespaceAuthorizationHash, evidenceHash: h('b'),
       observedAt: 900n, validUntil: 4000n,
-      revision: 1n, freshnessVersion: 1n, issuanceEnabled: true, opened: true,
+      revision: 1n, bindingRevision: 1n, freshnessVersion: 1n, issuanceEnabled: true, paused: false, opened: true,
     },
     externalValidUntil: { namespace: 3500n, scope: 3600n },
     scope: {
@@ -378,6 +378,9 @@ test('scope flags cannot authorize an expired or paused namespace, and out-of-ra
   const suspended = fixture();
   suspended.snapshot.authority.issuanceEnabled = false;
   assert.throws(() => suspended.prepare(), /v5_authority_unavailable/);
+  const paused = fixture();
+  paused.snapshot.authority.paused = true;
+  assert.throws(() => paused.prepare(), /v5_authority_unavailable/);
   const badRoyalty = fixture();
   badRoyalty.snapshot.quote.royaltyBps = 10_001;
   assert.throws(() => badRoyalty.prepare(), /v5_royalty_terms/);

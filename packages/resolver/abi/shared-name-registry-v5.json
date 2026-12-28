@@ -1,44 +1,44 @@
 {
   "schema": "pirate.shared-registry-v5-abi/1",
   "protocolVersion": 5,
-  "sourceSha256": "9a24eb3e51646f0eb0c452ab4225e01bb07e94ace3061c3c7a13be1df22ff9f3",
-  "abiSha256": "ee8d299519e648df8b33045d49b2c47efa72ff6401bf1d59e73f7f641b763b30",
-  "initCodeSha256": "203d256850622430f5ae33ea55e854387a060dcf65060e3782eab99a250a6fa6",
-  "runtimeTemplateSha256": "b1342afe93bc03f12c67a8ea44e37135e235fada703841e8d05c3ba1e70f78a6",
-  "initCodeBytes": 62078,
+  "sourceSha256": "21c2ba924833c9c38d64efb27effa810daed570cf6ce549f712f318a0cd2b665",
+  "abiSha256": "331c664763dbb64d1fac79facf167151c283de9c8ab80997528a027d97e31308",
+  "initCodeSha256": "d22b94e8c7f2b8c21415c228edc68512f99586cc5c4bc836132146c300631083",
+  "runtimeTemplateSha256": "c55c9e6b4a9a40c4bbbd06113f53ab08a2c226c16fca0d89d56e607d94ed430f",
+  "initCodeBytes": 62485,
   "constructorArgsBytes": 288,
-  "completeInitCodeBytes": 62366,
-  "runtimeBytes": 59906,
+  "completeInitCodeBytes": 62773,
+  "runtimeBytes": 60313,
   "immutables": {
     "paymentTokenOffsets": [
-      2845,
-      10932,
-      11400,
-      13014,
-      13912,
-      17886,
-      24982,
-      32639,
-      32918
+      2866,
+      10953,
+      11421,
+      13042,
+      13947,
+      17921,
+      25218,
+      32880,
+      33159
     ],
-    "domainSeparatorOffset": 44776,
-    "chainIdOffset": 44734,
-    "verifyingContractOffset": 44692,
-    "hashedNameOffset": 44857,
-    "hashedVersionOffset": 44897
+    "domainSeparatorOffset": 45144,
+    "chainIdOffset": 45102,
+    "verifyingContractOffset": 45060,
+    "hashedNameOffset": 45225,
+    "hashedVersionOffset": 45265
   },
   "sizes": {
-    "runtimeBytes": 59906,
+    "runtimeBytes": 60313,
     "megaEthMaxRuntimeBytes": 524288,
-    "runtimeMarginBytes": 464382,
-    "creationCodeBytes": 62078,
+    "runtimeMarginBytes": 463975,
+    "creationCodeBytes": 62485,
     "constructorArgsBytes": 288,
-    "completeInitCodeBytes": 62366,
+    "completeInitCodeBytes": 62773,
     "megaEthMaxInitCodeBytes": 548864,
-    "initCodeMarginBytes": 486498,
+    "initCodeMarginBytes": 486091,
     "ethereumEip170Bytes": 24576,
     "exceedsEthereumEip170": true,
-    "deltaVsEthereumEip170Bytes": 35330
+    "deltaVsEthereumEip170Bytes": 35737
   },
   "abi": [
     {
@@ -114,6 +114,19 @@
     {
       "type": "function",
       "name": "GRACE",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "MAX_ATTESTATION_SUBMIT_WINDOW",
       "inputs": [],
       "outputs": [
         {
@@ -493,12 +506,22 @@
               "internalType": "uint64"
             },
             {
+              "name": "bindingRevision",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
               "name": "freshnessVersion",
               "type": "uint64",
               "internalType": "uint64"
             },
             {
               "name": "issuanceEnabled",
+              "type": "bool",
+              "internalType": "bool"
+            },
+            {
+              "name": "paused",
               "type": "bool",
               "internalType": "bool"
             },

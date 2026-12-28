@@ -25,6 +25,10 @@ contract MoneyTest is Test {
         uint256 fee;
         uint16 royalty;
         bool sales;
+        bool issuance;
+        uint64 authRev;
+        uint64 scopeRev;
+        uint64 scopeAuthRev;
         uint256 validUntil;
         uint256 claims;
         uint256 limit;
@@ -89,6 +93,7 @@ contract MoneyTest is Test {
     mapping(address => uint256) cash;
     uint256 platform;
     uint256 gifts;
+    uint256 highSellSuccesses;
     mapping(string => uint256) yes;
     mapping(string => uint256) no;
     string[] kinds;
@@ -196,7 +201,7 @@ contract MoneyTest is Test {
 
         tiers[i] = p;
         tierRenewals[i] = ren;
-        tlds[i] = Tld(ctrls[i], ops[i], all[i], fee, 0, true, n + 30 days, 0, limit, minFree, 0, false);
+        tlds[i] = Tld(ctrls[i], ops[i], all[i], fee, 0, true, true, 1, 1, 1, n + 30 days, 0, limit, minFree, 0, false);
     }
 
     // my books
@@ -246,7 +251,7 @@ contract MoneyTest is Test {
     }
 
     function isOpen() internal view returns (bool) {
-        return !tlds[t].moved && isLiveAuthority();
+        return !tlds[t].moved && tlds[t].issuance && isLiveAuthority();
     }
 
     function paid() internal {
@@ -344,8 +349,12 @@ contract MoneyTest is Test {
             want
         );
         if (ok) {
-            if (cost == 0) tlds[t].claims++;
-            else paid();
+            if (cost == 0) {
+                tlds[t].claims++;
+            } else {
+                if (cost > type(uint128).max) highSellSuccesses++;
+                paid();
+            }
             issued();
         }
     }
@@ -392,8 +401,9 @@ contract MoneyTest is Test {
             0
         );
         (uint8 v, bytes32 a, bytes32 b) = vm.sign(KEY, reg.requestHash(c));
-        bool want = !tlds[t].moved && block.timestamp + 600 <= tlds[t].validUntil && len[l] >= tlds[t].minFree
-            && isFree() && (ownSet[ke()] ? ownPrice[ke()] == 0 : tier() == NFS) && (keep == address(0) || keep == to)
+        bool want = !tlds[t].moved && tlds[t].issuance && tlds[t].scopeAuthRev == tlds[t].authRev
+            && block.timestamp + 600 <= tlds[t].validUntil && len[l] >= tlds[t].minFree && isFree()
+            && (ownSet[ke()] ? ownPrice[ke()] == 0 : tier() == NFS) && (keep == address(0) || keep == to)
             && tlds[t].claims < tlds[t].limit;
         go("claimFreeName", submitter, abi.encodeCall(Reg.claimFreeName, (c, abi.encodePacked(a, b, v))), want);
         if (ok) {
@@ -429,6 +439,7 @@ contract MoneyTest is Test {
     }
 
     function exportOne() internal {
+        if (tlds[0].moved && r(2) == 0) t = 0;
         Name storage n = held_[k()];
         if (n.generation == 0) return;
         address caller = r(3) == 0 ? by : n.holder;
@@ -484,7 +495,7 @@ contract MoneyTest is Test {
     }
 
     function settings() internal {
-        uint256 c = r(23);
+        uint256 c = r(25);
         Tld storage d = tlds[t];
         address o = r(8) == 0 ? by : d.operator;
         bool isOp = o == d.operator;
@@ -594,6 +605,20 @@ contract MoneyTest is Test {
             x = r(1600);
             go("setPirateFeeBps", a, abi.encodeCall(Reg.setPirateFeeBps, (ids[t], uint16(x))), isAdmin && x < d.fee);
             if (ok) d.fee = x;
+        } else if (c == 14) {
+            bool on = !d.issuance;
+            go(
+                on ? "setNamespaceIssuance, on" : "setNamespaceIssuance, off",
+                ctrl,
+                abi.encodeCall(Reg.setNamespaceIssuance, (ids[t], on)),
+                isCtrl && (!on || live)
+            );
+            if (ok) {
+                d.issuance = on;
+                d.authRev++;
+            }
+        } else if (c == 23 || c == 24) {
+            reauthorizeScope(ctrl, isCtrl, live);
         } else if (c == 18 || c == 19) {
             uint16 bps = uint16(r(11_000));
             go("setRoyaltyBps", o, abi.encodeCall(Reg.setRoyaltyBps, (ids[t], bps)), isOp && live && bps <= 10_000);
@@ -615,6 +640,22 @@ contract MoneyTest is Test {
         }
     }
 
+    function reauthorizeScope(address ctrl, bool isCtrl, bool live) internal {
+        Tld storage d = tlds[t];
+        I.ScopeAuthorization memory sa =
+            I.ScopeAuthorization(ids[t], community, keccak256("i"), all[0], keccak256("h"), d.authRev, keccak256("e"));
+        go(
+            "authorizeScope",
+            ctrl,
+            abi.encodeCall(Reg.authorizeScope, (sa, submitter, vm.addr(KEY), 1e9, d.scopeRev)),
+            isCtrl && d.issuance && live
+        );
+        if (ok) {
+            d.scopeRev++;
+            d.scopeAuthRev = d.authRev;
+        }
+    }
+
     function refresh() internal {
         I.Authority memory a = reg.authority(ids[t]);
         uint64 n = uint64(block.timestamp);
@@ -629,10 +670,15 @@ contract MoneyTest is Test {
             validUntil: n + 30 days,
             submitBy: n + 600,
             checkerEpoch: reg.checkerEpoch(),
-            expectedRevision: a.revision
+            expectedRevision: a.bindingRevision
         });
         bytes[] memory sigs = _signAtt(att);
-        go("refreshNamespace", by, abi.encodeCall(Reg.refreshNamespace, (att, sigs)), n + 30 days >= tlds[t].validUntil);
+        go(
+            tlds[t].issuance ? "refreshNamespace" : "refreshNamespace, off",
+            by,
+            abi.encodeCall(Reg.refreshNamespace, (att, sigs)),
+            n + 30 days >= tlds[t].validUntil
+        );
         if (ok) tlds[t].validUntil = n + 30 days;
     }
 
@@ -701,26 +747,35 @@ contract MoneyTest is Test {
             claim();
         } else if (c < 59) {
             renew();
-        } else if (c < 64) {
+        } else if (c < 63) {
             send();
-        } else if (c < 67) {
+        } else if (c < 69) {
             exportOne();
-        } else if (c < 70) {
+        } else if (c < 71) {
             payout();
-        } else if (c < 72) {
-            sweep();
         } else if (c < 73) {
+            sweep();
+        } else if (c < 74) {
             strayTransfer();
         } else if (c < 90) {
             settings();
         } else if (c < 95) {
             refresh();
         } else {
-            vm.warp(vm.getBlockTimestamp() + r(r(3) == 0 ? 420 days : 10 days));
+            vm.warp(vm.getBlockTimestamp() + r(r(6) == 0 ? 420 days : 10 days));
             vm.roll(vm.getBlockNumber() + 1 + r(50));
         }
         checkMoney();
         checkName();
+    }
+
+    function countLiveTld0() external view returns (uint256 count) {
+        for (uint256 j; j < GOOD; ++j) {
+            Name storage n = held_[keccak256(abi.encode(uint256(0), j))];
+            if (n.generation != 0 && !n.exported && block.timestamp < n.expiry + 30 days) {
+                count++;
+            }
+        }
     }
 
     function activateSuccessorForTld0() external {
@@ -755,16 +810,28 @@ contract MoneyTest is Test {
         vm.pauseGasMetering();
         uint256 seed = vm.envOr("SEED", uint256(1)) * 1e6;
         uint256 n = vm.envOr("STEPS", uint256(3000));
-        uint256 cutoverStep = n / 2;
+        bool cutoverDone;
         for (uint256 i; i < n; ++i) {
-            if (i == cutoverStep) {
+            if (!cutoverDone && i >= n / 2 && this.countLiveTld0() >= 3) {
                 this.activateSuccessorForTld0();
+                cutoverDone = true;
             }
             this.step(seed + i);
+        }
+        if (!cutoverDone) {
+            this.activateSuccessorForTld0();
         }
         this.checkAll();
         for (uint256 i; i < kinds.length; ++i) {
             console2.log(kinds[i], yes[kinds[i]], no[kinds[i]]);
+        }
+        console2.log("highSellSuccesses", highSellSuccesses);
+        if (n >= 1000) {
+            assertGt(yes["gift"], 0, "fixed run must exercise successful gifts");
+            assertGt(yes["exportToken"], 0, "fixed run must exercise successful exports");
+            assertGt(highSellSuccesses, 0, "fixed run must exercise sales above uint128.max");
+            assertGt(yes["setNamespaceIssuance, off"], 0, "fixed run must exercise switching issuance off");
+            assertGt(yes["setNamespaceIssuance, on"], 0, "fixed run must exercise switching issuance on");
         }
     }
 }

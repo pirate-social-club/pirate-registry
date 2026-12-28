@@ -430,7 +430,7 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
             validUntil: now_ + 30 days,
             submitBy: now_ + 600,
             checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: registry.authority(communityNs).revision
+            expectedRevision: registry.authority(communityNs).bindingRevision
         });
         bytes[] memory sigs = _signAttestation1(att);
         vm.prank(newOwnerController);
@@ -471,7 +471,7 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
             validUntil: now_ + 30 days,
             submitBy: now_ + 600,
             checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: a.revision
+            expectedRevision: a.bindingRevision
         });
         bytes[] memory sigs = _signAttestation1(att);
         vm.prank(stranger);

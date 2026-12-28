@@ -83,7 +83,8 @@ async function resolutionNamespaceContext(v: Verified, tld: string, proofs: V5Na
 async function issuanceNamespaceContext(v: Verified, tld: string, proofs: V5NamespaceProofPort) {
   const ns = await resolutionNamespaceContext(v, tld, proofs);
   const { authority } = ns.context;
-  requireShared(authority.issuanceEnabled && authority.freshnessVersion > 0n
+  requireShared(authority.issuanceEnabled && !authority.paused && authority.bindingRevision > 0n
+    && authority.freshnessVersion > 0n
     && authority.evidenceHash !== ZERO_DIGEST && authority.observedAt <= v.reader.block.timestamp
     && authority.validUntil > authority.observedAt
     && authority.validUntil - authority.observedAt <= MAX_AUTHORITY_LIFETIME,

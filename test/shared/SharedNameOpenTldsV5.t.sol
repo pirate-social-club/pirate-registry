@@ -39,10 +39,55 @@ contract ForwardingReceiverV5 is IERC721Receiver {
     }
 }
 
+/// @notice Operator-receiver contract that tries to reenter `gift` inside `onERC721Received`.
+contract ReentrantGiftReceiverV5 is IERC721Receiver {
+    SharedNameRegistryV5 public immutable target;
+    bytes32 public namespaceId;
+    bool public attempted;
+    bytes public revertData;
+
+    constructor(SharedNameRegistryV5 target_) {
+        target = target_;
+    }
+
+    function startGift(bytes32 namespaceId_, string calldata firstLabel) external returns (uint256) {
+        namespaceId = namespaceId_;
+        attempted = false;
+        revertData = "";
+        return target.gift(namespaceId_, firstLabel, address(this));
+    }
+
+    function onERC721Received(address, address, uint256, bytes calldata) external override returns (bytes4) {
+        if (!attempted) {
+            attempted = true;
+            try target.gift(namespaceId, "reenteredgift", address(this)) {}
+            catch (bytes memory err) {
+                revertData = err;
+            }
+        }
+        return IERC721Receiver.onERC721Received.selector;
+    }
+}
+
 contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
     uint256 private constant NFS = type(uint256).max;
     uint256 private constant CHECKER4_KEY = 0x44444;
     uint256 private constant STRANGER_KEY = 0x55555;
+
+    event FreeNameClaimed(
+        bytes32 indexed namespaceId,
+        bytes32 indexed communityId,
+        bytes32 indexed requestId,
+        bytes32 requestHash,
+        bytes32 nameKey,
+        string label,
+        uint256 tokenId,
+        uint64 generation,
+        address recipient,
+        uint64 expiry,
+        uint256 annualRenewalPrice,
+        uint16 royaltyBps
+    );
 
     event NameRegistered(
         bytes32 indexed namespaceId,
@@ -323,15 +368,26 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
         assertTrue(reg.isChecker(checker4));
         assertEq(reg.checkerEpoch(), 3);
 
-        // Lowering threshold to 0 is forbidden; lowering to 1 waits 7 days and is cancelled if threshold is raised.
+        // Lowering threshold to 0 is forbidden; lowering to 1 waits 7 days, can be explicitly cancelled,
+        // and is also cleared automatically if threshold is raised.
+        vm.expectRevert(IShared.InvalidConfiguration.selector);
+        reg.cancelLowerThreshold();
         vm.expectRevert(IShared.InvalidConfiguration.selector);
         reg.proposeLowerThreshold(0);
         reg.proposeLowerThreshold(1);
         (uint8 pendingT, uint64 lowerReady) = reg.pendingLowerThreshold();
         assertEq(pendingT, 1);
+        assertEq(lowerReady, uint64(vm.getBlockTimestamp() + 7 days));
         vm.expectRevert(abi.encodeWithSelector(IShared.TimelockActive.selector, lowerReady));
         reg.executeLowerThreshold();
+        reg.cancelLowerThreshold();
+        (pendingT, lowerReady) = reg.pendingLowerThreshold();
+        assertEq(pendingT, 0);
+        assertEq(lowerReady, 0);
+        vm.expectRevert(IShared.InvalidConfiguration.selector);
+        reg.executeLowerThreshold();
 
+        reg.proposeLowerThreshold(1);
         // Raising threshold to 3 works immediately, bumps epoch, and clears pending lower proposal!
         reg.raiseCheckerThreshold(3);
         assertEq(reg.checkerThreshold(), 3);
@@ -481,33 +537,9 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
         address buyerCtrl = makeAddr("new-buyer-controller");
         address buyerPayee = makeAddr("new-buyer-payee");
 
-        // Pre-sign a stale rebind observed at t0 + 50, and a newer rebind observed at t0 + 200,
-        // both targeting expectedRevision == initial.revision (1).
+        // Pre-sign BOTH rebinds (stale at t0 + 50, newer at t0 + 200) BEFORE refresh runs,
+        // and submit the exact unchanged signatures AFTER refresh!
         vm.warp(t0 + 250);
-        IShared.NamespaceAttestation memory refreshAtt = IShared.NamespaceAttestation({
-            action: IShared.AttestationAction.Refresh,
-            namespaceId: ns,
-            controller: initial.controller,
-            authorizationHash: initial.authorizationHash,
-            evidenceHash: keccak256("refresh-at-100"),
-            observedAt: t0 + 100,
-            validUntil: t0 + 100 + 30 days,
-            submitBy: t0 + 600,
-            checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: initial.revision
-        });
-        // Anyone can submit refresh; freshnessVersion advances but revision stays 1.
-        bytes[] memory refreshSigs = _signAttestation1(refreshAtt);
-        vm.prank(stranger);
-        registry.refreshNamespace(refreshAtt, refreshSigs);
-        assertEq(registry.authority(ns).revision, initial.revision);
-        assertEq(registry.authority(ns).freshnessVersion, initial.freshnessVersion + 1);
-
-        // Replaying the same refresh fails.
-        vm.expectRevert(IShared.InvalidAttestation.selector);
-        registry.refreshNamespace(refreshAtt, refreshSigs);
-
-        // Stale rebind (observedAt <= refresh observedAt) fails!
         IShared.NamespaceAttestation memory staleRebind = IShared.NamespaceAttestation({
             action: IShared.AttestationAction.Rebind,
             namespaceId: ns,
@@ -518,14 +550,10 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
             validUntil: t0 + 50 + 30 days,
             submitBy: t0 + 600,
             checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: initial.revision
+            expectedRevision: initial.bindingRevision
         });
         bytes[] memory staleSigs = _signAttestation1(staleRebind);
-        vm.prank(buyerCtrl);
-        vm.expectRevert(IShared.InvalidAttestation.selector);
-        registry.rebindNamespace(staleRebind, staleSigs, buyerCtrl, buyerPayee, RENEWAL_PRICE);
 
-        // Newer rebind (observedAt > refresh observedAt) SUCCEEDS even after the racing refresh!
         IShared.NamespaceAttestation memory newerRebind = IShared.NamespaceAttestation({
             action: IShared.AttestationAction.Rebind,
             namespaceId: ns,
@@ -536,13 +564,45 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
             validUntil: t0 + 200 + 30 days,
             submitBy: t0 + 600,
             checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: initial.revision
+            expectedRevision: initial.bindingRevision
         });
         bytes[] memory newerSigs = _signAttestation1(newerRebind);
+
+        IShared.NamespaceAttestation memory refreshAtt = IShared.NamespaceAttestation({
+            action: IShared.AttestationAction.Refresh,
+            namespaceId: ns,
+            controller: initial.controller,
+            authorizationHash: initial.authorizationHash,
+            evidenceHash: keccak256("refresh-at-100"),
+            observedAt: t0 + 100,
+            validUntil: t0 + 100 + 30 days,
+            submitBy: t0 + 600,
+            checkerEpoch: registry.checkerEpoch(),
+            expectedRevision: initial.bindingRevision
+        });
+        // Anyone can submit refresh; freshnessVersion advances while revision and bindingRevision stay 1.
+        bytes[] memory refreshSigs = _signAttestation1(refreshAtt);
+        vm.prank(stranger);
+        registry.refreshNamespace(refreshAtt, refreshSigs);
+        assertEq(registry.authority(ns).revision, initial.revision);
+        assertEq(registry.authority(ns).bindingRevision, initial.bindingRevision);
+        assertEq(registry.authority(ns).freshnessVersion, initial.freshnessVersion + 1);
+
+        // Replaying the same refresh fails.
+        vm.expectRevert(IShared.InvalidAttestation.selector);
+        registry.refreshNamespace(refreshAtt, refreshSigs);
+
+        // Pre-signed stale rebind (observedAt <= refresh observedAt) fails!
+        vm.prank(buyerCtrl);
+        vm.expectRevert(IShared.InvalidAttestation.selector);
+        registry.rebindNamespace(staleRebind, staleSigs, buyerCtrl, buyerPayee, RENEWAL_PRICE);
+
+        // Pre-signed newer rebind (observedAt > refresh observedAt) SUCCEEDS unchanged after the racing refresh!
         vm.prank(buyerCtrl);
         registry.rebindNamespace(newerRebind, newerSigs, buyerCtrl, buyerPayee, RENEWAL_PRICE);
         assertEq(registry.authority(ns).controller, buyerCtrl);
         assertEq(registry.authority(ns).revision, initial.revision + 1);
+        assertEq(registry.authority(ns).bindingRevision, initial.bindingRevision + 1);
     }
 
     function testPauseNamespaceStopsEverythingPrivilegedAndRecoversOnlyViaRebind() public {
@@ -567,10 +627,10 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
             validUntil: 0,
             submitBy: pauseAt + 600,
             checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: a.revision
+            expectedRevision: a.bindingRevision
         });
 
-        // Wrong pause fields rejected (non-zero controller or non-zero validUntil).
+        // Wrong pause fields rejected (non-zero controller).
         {
             IShared.NamespaceAttestation memory badPause = IShared.NamespaceAttestation({
                 action: IShared.AttestationAction.Pause,
@@ -582,7 +642,7 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
                 validUntil: 0,
                 submitBy: pauseAt + 600,
                 checkerEpoch: registry.checkerEpoch(),
-                expectedRevision: a.revision
+                expectedRevision: a.bindingRevision
             });
             bytes[] memory badPauseSigs = _signAttestation1(badPause);
             vm.expectRevert(IShared.InvalidAttestation.selector);
@@ -594,7 +654,9 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
         vm.prank(stranger);
         registry.pauseNamespace(pauseAtt, pauseSigs);
         assertFalse(registry.authority(ns).issuanceEnabled);
+        assertTrue(registry.authority(ns).paused);
         assertEq(registry.authority(ns).validUntil, pauseAt);
+        assertEq(registry.authority(ns).bindingRevision, a.bindingRevision + 1);
 
         // New issuance and privileged controller/operator writes are immediately blocked.
         vm.prank(holder);
@@ -623,13 +685,13 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
             validUntil: uint64(vm.getBlockTimestamp() + 10 days),
             submitBy: uint64(vm.getBlockTimestamp() + 600),
             checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: pausedA.revision
+            expectedRevision: pausedA.bindingRevision
         });
         bytes[] memory reviveSigs = _signAttestation1(reviveRefresh);
         vm.expectRevert(IShared.AuthorityUnavailable.selector);
         registry.refreshNamespace(reviveRefresh, reviveSigs);
 
-        // Rebind recovers control cleanly.
+        // Rebind recovers control cleanly and clears paused.
         address recoveredCtrl = makeAddr("recovered-controller");
         address recoveredPayee = makeAddr("recovered-payee");
         IShared.NamespaceAttestation memory rebindAtt = IShared.NamespaceAttestation({
@@ -642,12 +704,14 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
             validUntil: uint64(vm.getBlockTimestamp() + 30 days),
             submitBy: uint64(vm.getBlockTimestamp() + 600),
             checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: pausedA.revision
+            expectedRevision: pausedA.bindingRevision
         });
         bytes[] memory rebindSigs = _signAttestation1(rebindAtt);
         vm.prank(recoveredCtrl);
         registry.rebindNamespace(rebindAtt, rebindSigs, recoveredCtrl, recoveredPayee, RENEWAL_PRICE);
         assertEq(registry.authority(ns).controller, recoveredCtrl);
+        assertFalse(registry.authority(ns).paused);
+        assertEq(registry.authority(ns).bindingRevision, pausedA.bindingRevision + 1);
         assertEq(registry.authority(ns).validUntil, uint64(vm.getBlockTimestamp() + 30 days));
     }
 
@@ -656,12 +720,19 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
         address oldSeller = makeAddr("old-seller");
         bytes32 tld = _setupPreRebindTld(oldPayee, oldSeller);
 
-        // Issue a paid token and a free token, write a DNS record, and accrue revenue for oldPayee.
+        // Issue a paid token and a free token, write a DNS record, manager, and approvals, and accrue revenue.
         vm.prank(holder);
         uint256 paidToken = registry.register(tld, "keptpaid", 1, holder, 1e6, 50_000, 750, vm.getBlockTimestamp());
+        uint64 paidExpiryBefore = registry.expiresAt(paidToken);
         uint256 freeToken = _submit(_claim(tld, "freeprem"));
-        vm.prank(holder);
-        registry.setRecord(paidToken, bytes32("txt"), bytes("hello-old-era"));
+        {
+            vm.startPrank(holder);
+            registry.setRecord(paidToken, bytes32("txt"), bytes("hello-old-era"));
+            registry.setRecordManager(paidToken, makeAddr("kept-manager"));
+            registry.approve(makeAddr("kept-approved"), paidToken);
+            registry.setApprovalForAll(makeAddr("kept-op-all"), true);
+            vm.stopPrank();
+        }
         assertEq(registry.owedBalance(oldPayee), 900_000);
         assertEq(registry.policy(tld).totalClaims, 1);
 
@@ -681,7 +752,7 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
                 validUntil: uint64(vm.getBlockTimestamp() + 30 days),
                 submitBy: uint64(vm.getBlockTimestamp() + 600),
                 checkerEpoch: registry.checkerEpoch(),
-                expectedRevision: registry.authority(tld).revision
+                expectedRevision: registry.authority(tld).bindingRevision
             });
             bytes[] memory rebindSigs = _signAttestation1(rebindAtt);
             vm.prank(newCtrl);
@@ -717,9 +788,13 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
             assertFalse(pol.configured);
         }
 
-        // Existing holders, locked renewals, locked royalties, records, and oldPayee's earned money stay intact!
+        // Existing holders, exact expiry, manager, approvals, locked renewals/royalties, records, and earned money stay intact!
         assertEq(registry.ownerOf(paidToken), holder);
         assertEq(registry.ownerOf(freeToken), holder);
+        assertEq(registry.expiresAt(paidToken), paidExpiryBefore);
+        assertEq(registry.recordManager(paidToken), makeAddr("kept-manager"));
+        assertEq(registry.getApproved(paidToken), makeAddr("kept-approved"));
+        assertTrue(registry.isApprovedForAll(holder, makeAddr("kept-op-all")));
         assertEq(registry.lockedRenewalPrice(paidToken), 50_000);
         assertEq(registry.lockedRoyaltyBps(paidToken), 750);
         assertEq(registry.lockedRenewalPrice(freeToken), 0);
@@ -728,12 +803,17 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
         assertEq(registry.owedBalance(oldPayee), 900_000);
         assertEq(registry.withdraw(oldPayee), 900_000);
 
-        // Re-enabling issuance without configurePolicy cannot gift or authorize a scope.
+        // Re-enabling issuance without configurePolicy cannot gift, and resuming sales does NOT revive oldSeller!
         vm.prank(newCtrl);
         registry.setNamespaceIssuance(tld, true);
-        vm.prank(newOp);
+        vm.startPrank(newOp);
         vm.expectRevert(IShared.IssuanceLimit.selector);
         registry.gift(tld, "cannotgift", holder);
+        registry.setSalesEnabled(tld, true);
+        vm.stopPrank();
+        vm.prank(oldSeller);
+        vm.expectRevert(IShared.Unauthorized.selector);
+        registry.sell(tld, "oldsellertry", 1, holder, 0);
     }
 
     function _setupPreRebindTld(address oldPayee, address oldSeller) private returns (bytes32 tld) {
@@ -838,7 +918,7 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
                 validUntil: 0,
                 submitBy: uint64(vm.getBlockTimestamp() + 600),
                 checkerEpoch: registry.checkerEpoch(),
-                expectedRevision: a.revision
+                expectedRevision: a.bindingRevision
             });
             registry.pauseNamespace(pAtt, _signAttestation1(pAtt));
             _assertHolderAndPayeeWork(tok, payee2, recipient2, manager);
@@ -861,7 +941,7 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
                 validUntil: uint64(vm.getBlockTimestamp() + 30 days),
                 submitBy: uint64(vm.getBlockTimestamp() + 600),
                 checkerEpoch: registry.checkerEpoch(),
-                expectedRevision: registry.authority(t3).revision
+                expectedRevision: registry.authority(t3).bindingRevision
             });
             bytes[] memory rSigs = _signAttestation1(rAtt);
             vm.prank(newCtrl);
@@ -929,8 +1009,9 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
         MockSuccessorV5 succ = new MockSuccessorV5(address(registry));
         address seller = makeAddr("succ-seller");
         vm.startPrank(tldController);
-        IShared.PriceTier[] memory tiers = new IShared.PriceTier[](1);
+        IShared.PriceTier[] memory tiers = new IShared.PriceTier[](2);
         tiers[0] = IShared.PriceTier(10e6, RENEWAL_PRICE);
+        tiers[1] = IShared.PriceTier(NFS, RENEWAL_PRICE);
         registry.setLengthPrices(ns, tiers);
         registry.setSalesEnabled(ns, true);
         registry.setSeller(ns, seller, true);
@@ -947,21 +1028,29 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
         vm.expectRevert(IShared.InvalidConfiguration.selector);
         registry.proposeSuccessor(ns, address(registry));
 
-        // Propose, verify timelock, cancel.
+        // Propose, verify independent 7-day timelock, cancel.
+        uint64 expectedReadyAt = uint64(vm.getBlockTimestamp() + 7 days);
         registry.proposeSuccessor(ns, address(succ));
-        uint64 readyAt = registry.successor(ns).activateAfter;
-        vm.expectRevert(abi.encodeWithSelector(IShared.TimelockActive.selector, readyAt));
+        assertEq(registry.successor(ns).activateAfter, expectedReadyAt);
+        vm.expectRevert(abi.encodeWithSelector(IShared.TimelockActive.selector, expectedReadyAt));
         registry.activateSuccessor(ns);
         registry.cancelSuccessor(ns);
         assertEq(registry.successor(ns).pending, address(0));
 
-        // Re-propose, wait 7 days, activate.
+        // Before cutover: free-eligible 8+ label and paid 1-char label are BOTH enabled & available!
+        assertTrue(registry.available(ns, "freeavail"));
+        assertTrue(registry.quote(ns, COMMUNITY, "freeavail").issuanceEnabled);
+        assertTrue(registry.quote(ns, COMMUNITY, "a").salesEnabled);
+        assertTrue(registry.quotePaid(ns, "a", 1).purchasable);
+
+        // Re-propose, wait 7 days independently verified, activate.
+        expectedReadyAt = uint64(vm.getBlockTimestamp() + 7 days);
         registry.proposeSuccessor(ns, address(succ));
-        readyAt = registry.successor(ns).activateAfter;
-        vm.warp(readyAt - 1);
-        vm.expectRevert(abi.encodeWithSelector(IShared.TimelockActive.selector, readyAt));
+        assertEq(registry.successor(ns).activateAfter, expectedReadyAt);
+        vm.warp(expectedReadyAt - 1);
+        vm.expectRevert(abi.encodeWithSelector(IShared.TimelockActive.selector, expectedReadyAt));
         registry.activateSuccessor(ns);
-        vm.warp(readyAt);
+        vm.warp(expectedReadyAt);
         _refresh(ns, uint64(vm.getBlockTimestamp() + 30 days));
         registry.activateSuccessor(ns);
         assertEq(registry.successor(ns).active, address(succ));
@@ -971,25 +1060,25 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
         registry.proposeSuccessor(ns, address(succ));
         vm.stopPrank();
 
-        // All four issuance paths revert NamespaceMoved and views show unavailable/unpurchasable.
-        assertFalse(registry.available(ns, "newname01"));
-        assertFalse(registry.quote(ns, COMMUNITY, "newname01").issuanceEnabled);
-        assertFalse(registry.quote(ns, COMMUNITY, "newname01").salesEnabled);
-        assertFalse(registry.quotePaid(ns, "newname01", 1).purchasable);
+        // All four issuance paths revert NamespaceMoved and views flip to unavailable/disabled/unpurchasable.
+        assertFalse(registry.available(ns, "freeavail"));
+        assertFalse(registry.quote(ns, COMMUNITY, "freeavail").issuanceEnabled);
+        assertFalse(registry.quote(ns, COMMUNITY, "a").salesEnabled);
+        assertFalse(registry.quotePaid(ns, "a", 1).purchasable);
 
-        _expectSubmit(abi.encodeWithSelector(IShared.NamespaceMoved.selector, address(succ)), _claim(ns, "newname01"));
+        _expectSubmit(abi.encodeWithSelector(IShared.NamespaceMoved.selector, address(succ)), _claim(ns, "freeavail"));
 
         vm.prank(holder);
         vm.expectRevert(abi.encodeWithSelector(IShared.NamespaceMoved.selector, address(succ)));
-        registry.register(ns, "newname01", 1, holder, 10e6, RENEWAL_PRICE, 0, vm.getBlockTimestamp());
+        registry.register(ns, "a", 1, holder, 10e6, RENEWAL_PRICE, 0, vm.getBlockTimestamp());
 
         vm.prank(seller);
         vm.expectRevert(abi.encodeWithSelector(IShared.NamespaceMoved.selector, address(succ)));
-        registry.sell(ns, "newname01", 1, holder, 0);
+        registry.sell(ns, "freeavail", 1, holder, 0);
 
         vm.prank(tldController);
         vm.expectRevert(abi.encodeWithSelector(IShared.NamespaceMoved.selector, address(succ)));
-        registry.gift(ns, "newname01", holder);
+        registry.gift(ns, "freeavail", holder);
 
         // Even a subsequent rebind DOES NOT clear an active successor!
         vm.warp(vm.getBlockTimestamp() + 10);
@@ -1004,7 +1093,7 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
             validUntil: uint64(vm.getBlockTimestamp() + 30 days),
             submitBy: uint64(vm.getBlockTimestamp() + 600),
             checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: registry.authority(ns).revision
+            expectedRevision: registry.authority(ns).bindingRevision
         });
         bytes[] memory rSigs = _signAttestation1(rAtt);
         vm.prank(buyerCtrl);
@@ -1142,10 +1231,19 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
     }
 
     function testExportTokenHalfwayFailureBadMagicAndReentrancy() public {
-        // 1. Bad magic selector reverts entire export.
+        address keptMgr = makeAddr("export-fail-mgr");
+        address keptApproved = makeAddr("export-fail-approved");
+
+        // 1. Bad magic selector reverts entire export; approval, manager, and record survive untouched.
         {
             bytes32 t1 = _namespaceWith("badmagic", tldController, tldController, treasury, 0, 30 days, 8);
             uint256 tok = _submit(_claim(t1, "badmagic1"));
+            vm.startPrank(holder);
+            registry.approve(keptApproved, tok);
+            registry.setRecordManager(tok, keptMgr);
+            registry.setRecord(tok, bytes32("txt"), bytes("keep-on-bad-magic"));
+            vm.stopPrank();
+
             BadMagicSuccessorV5 bad = new BadMagicSuccessorV5();
             vm.prank(tldController);
             registry.proposeSuccessor(t1, address(bad));
@@ -1158,12 +1256,21 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
             registry.exportToken(tok);
             assertEq(uint8(registry.status(tok)), uint8(IShared.Status.Active));
             assertEq(registry.ownerOf(tok), holder);
+            assertEq(registry.getApproved(tok), keptApproved);
+            assertEq(registry.recordManager(tok), keptMgr);
+            assertEq(registry.record(tok, bytes32("txt")), bytes("keep-on-bad-magic"));
         }
 
-        // 2. Reverting successor rolls back everything cleanly.
+        // 2. Reverting successor rolls back everything cleanly; approval, manager, and record survive untouched.
         {
             bytes32 t2 = _namespaceWith("halfway", tldController, tldController, treasury, 0, 30 days, 8);
             uint256 tok = _submit(_claim(t2, "halfway01"));
+            vm.startPrank(holder);
+            registry.approve(keptApproved, tok);
+            registry.setRecordManager(tok, keptMgr);
+            registry.setRecord(tok, bytes32("txt"), bytes("keep-on-revert"));
+            vm.stopPrank();
+
             RevertingSuccessorV5 rev = new RevertingSuccessorV5();
             vm.prank(tldController);
             registry.proposeSuccessor(t2, address(rev));
@@ -1177,9 +1284,13 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
             assertEq(rev.sideEffect(), 0);
             assertEq(uint8(registry.status(tok)), uint8(IShared.Status.Active));
             assertEq(registry.ownerOf(tok), holder);
+            assertEq(registry.getApproved(tok), keptApproved);
+            assertEq(registry.recordManager(tok), keptMgr);
+            assertEq(registry.record(tok, bytes32("txt")), bytes("keep-on-revert"));
         }
 
-        // 3. Reentrant successor is blocked across exportToken, renew, setRecord, and withdraw.
+        // 3. Reentrant successor is blocked across exportToken, renew, setRecord, and withdraw,
+        // while the outer export finishes cleanly in Exported state.
         {
             address payeeR = makeAddr("reenter-payee");
             bytes32 t3 = _namespaceWith("reenter", tldController, tldController, payeeR, 0, 30 days, 8);
@@ -1214,6 +1325,9 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
                     gotSel := mload(add(err, 32))
                 }
                 assertEq(gotSel, expectedErrs[m - 1]);
+                assertEq(uint8(registry.status(toks[m - 1])), uint8(IShared.Status.Exported));
+                vm.expectRevert(abi.encodeWithSelector(IERC721Errors.ERC721NonexistentToken.selector, toks[m - 1]));
+                registry.ownerOf(toks[m - 1]);
             }
         }
     }
@@ -1573,5 +1687,706 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
         assertEq(registry.lockedRenewalPrice(vipTok), 2_500_000);
         assertEq(registry.lockedRoyaltyBps(vipTok), 300);
         assertEq(registry.policy(tld).totalClaims, 1);
+    }
+
+    // ---------------------------------------------------------------------
+    // Round 8 fixes and full mutant-coverage attack tests
+    // ---------------------------------------------------------------------
+
+    function _toggleIssuanceTwice(bytes32 id) private {
+        vm.startPrank(tldController);
+        registry.setNamespaceIssuance(id, false);
+        registry.setNamespaceIssuance(id, true);
+        vm.stopPrank();
+    }
+
+    /// Turned-around proof 1 from Round8Proofs: toggling setNamespaceIssuance raises `revision`
+    /// (invalidating old grants and scopes) but NEVER raises `bindingRevision`, so the old owner
+    /// cannot invalidate a signed Pause or Rebind to run out a 7-day successor timelock.
+    function testOldOwnerTogglingIssuanceCannotDodgePauseOrRebindOrLockBuyerOut() public {
+        address buyerCtrl = makeAddr("round8-buyer");
+        MockSuccessorV5 theirs = new MockSuccessorV5(address(registry));
+
+        // 1. Pre-toggle signed Rebind succeeds after old owner proposes successor and toggles issuance!
+        {
+            bytes32 tA = _namespaceWith("dodgea", tldController, tldController, treasury, 0, 30 days, 8);
+            IShared.FreeClaim memory oldClaim = _claim(tA, "oldclaim1");
+            bytes memory oldGrant = _signGrant(oldClaim);
+            vm.prank(tldController);
+            registry.proposeSuccessor(tA, address(theirs));
+
+            vm.warp(vm.getBlockTimestamp() + 1 days);
+            uint64 now_ = uint64(vm.getBlockTimestamp());
+            IShared.NamespaceAttestation memory rebindAtt = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Rebind,
+                namespaceId: tA,
+                controller: buyerCtrl,
+                authorizationHash: keccak256("buyer-dodge-a"),
+                evidenceHash: keccak256("ev-dodge-a"),
+                observedAt: now_,
+                validUntil: now_ + 30 days,
+                submitBy: now_ + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: registry.authority(tA).bindingRevision
+            });
+            bytes[] memory rebindSigs = _signAttestation1(rebindAtt);
+
+            // Old owner toggles issuance off and on: revision jumps 1 -> 3, bindingRevision stays 1!
+            _toggleIssuanceTwice(tA);
+            assertEq(registry.authority(tA).revision, 3);
+            assertEq(registry.authority(tA).bindingRevision, 1);
+
+            // Old grant & scope ARE dead because revision moved.
+            vm.prank(submitter);
+            vm.expectRevert(IShared.ScopeUnavailable.selector);
+            registry.claimFreeName(oldClaim, oldGrant);
+
+            // Buyer's pre-toggle Rebind STILL SUCCEEDS, clears pending malicious successor, and lets buyer issue!
+            vm.prank(buyerCtrl);
+            registry.rebindNamespace(rebindAtt, rebindSigs, buyerCtrl, buyerCtrl, RENEWAL_PRICE);
+            assertEq(registry.authority(tA).controller, buyerCtrl);
+            assertEq(registry.authority(tA).bindingRevision, 2);
+            assertEq(registry.successor(tA).pending, address(0));
+            assertEq(registry.successor(tA).active, address(0));
+
+            vm.startPrank(buyerCtrl);
+            registry.configurePolicy(tA, 100, 1);
+            registry.setNamespaceIssuance(tA, true);
+            uint256 tok = registry.gift(tA, "firstname", buyerCtrl);
+            vm.stopPrank();
+            assertEq(registry.ownerOf(tok), buyerCtrl);
+        }
+
+        // 2. Pre-toggle signed Pause also succeeds after old owner toggles issuance and blocks activateSuccessor!
+        {
+            bytes32 tB = _namespaceWith("dodgeb", tldController, tldController, treasury, 0, 30 days, 8);
+            vm.prank(tldController);
+            registry.proposeSuccessor(tB, address(theirs));
+            vm.warp(vm.getBlockTimestamp() + 7 days);
+
+            uint64 now_ = uint64(vm.getBlockTimestamp());
+            IShared.NamespaceAttestation memory pauseAtt = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Pause,
+                namespaceId: tB,
+                controller: address(0),
+                authorizationHash: registry.authority(tB).authorizationHash,
+                evidenceHash: keccak256("ev-dodge-b"),
+                observedAt: now_,
+                validUntil: 0,
+                submitBy: now_ + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: registry.authority(tB).bindingRevision
+            });
+            bytes[] memory pauseSigs = _signAttestation1(pauseAtt);
+
+            _toggleIssuanceTwice(tB);
+            assertEq(registry.authority(tB).revision, 3);
+            assertEq(registry.authority(tB).bindingRevision, 1);
+
+            vm.prank(stranger);
+            registry.pauseNamespace(pauseAtt, pauseSigs);
+            assertTrue(registry.authority(tB).paused);
+            assertEq(registry.authority(tB).bindingRevision, 2);
+
+            vm.prank(tldController);
+            vm.expectRevert(IShared.AuthorityUnavailable.selector);
+            registry.activateSuccessor(tB);
+        }
+    }
+
+    /// Turned-around proof 2 from Round8Proofs: refreshing while issuance is locally off
+    /// (voluntary stop, staged open, or post-rebind setup) works without wiping settings
+    /// and never flips issuance on; only a checker Pause blocks refresh.
+    function testIssuanceOffStagedAndPostRebindCanStillRefreshWithoutWipingSettings() public {
+        // 1. Voluntary stop + 30-day lapse -> refresh restores freshness without wiping royalty, reservations or policy!
+        vm.startPrank(tldController);
+        registry.setRoyaltyBps(ns, 500);
+        string[] memory rL = new string[](1);
+        rL[0] = "savedres";
+        address[] memory rA = new address[](1);
+        rA[0] = holder;
+        registry.setReservations(ns, rL, rA);
+        registry.setNamespaceIssuance(ns, false);
+        vm.stopPrank();
+
+        IShared.Authority memory beforeStop = registry.authority(ns);
+        // Refresh 1 day in while issuance is off succeeds and keeps issuance off.
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        _refresh(ns, uint64(vm.getBlockTimestamp() + 30 days));
+        assertFalse(registry.authority(ns).issuanceEnabled);
+        assertEq(registry.saleConfig(ns).royaltyBps, 500);
+
+        // Let authority lapse completely while issuance is still off -> refresh STILL recovers without rebind!
+        vm.warp(uint256(registry.authority(ns).validUntil) + 5 days);
+        vm.prank(tldController);
+        vm.expectRevert(IShared.AuthorityUnavailable.selector);
+        registry.setNamespaceIssuance(ns, true);
+
+        _refresh(ns, uint64(vm.getBlockTimestamp() + 30 days));
+        assertFalse(registry.authority(ns).issuanceEnabled);
+        assertFalse(registry.authority(ns).paused);
+        assertEq(registry.authority(ns).bindingRevision, beforeStop.bindingRevision);
+        assertEq(registry.saleConfig(ns).royaltyBps, 500);
+        assertEq(registry.reservedFor(ns, "savedres"), holder);
+        assertTrue(registry.policy(ns).configured);
+
+        // Controller can now resume issuance with all settings intact.
+        vm.prank(tldController);
+        registry.setNamespaceIssuance(ns, true);
+        assertTrue(registry.authority(ns).issuanceEnabled);
+
+        // 2. Staged open (issuanceEnabled = false) can refresh after lapse without losing batched reservations.
+        IShared.NamespaceAttestation memory openAtt = _openAtt(registry, "stagedref", tldController, 10 days);
+        bytes[] memory openSigs = _signAttestation1(openAtt);
+        vm.prank(tldController);
+        bytes32 stagedId = registry.openNamespace(
+            "stagedref", openAtt, openSigs, _simpleOpenConfig(tldController, treasury, 0, 400, false)
+        );
+        vm.warp(uint256(registry.authority(stagedId).validUntil) + 1 days);
+        _refresh(stagedId, uint64(vm.getBlockTimestamp() + 30 days));
+        assertFalse(registry.authority(stagedId).issuanceEnabled);
+        assertEq(registry.saleConfig(stagedId).royaltyBps, 400);
+        vm.prank(tldController);
+        registry.setNamespaceIssuance(stagedId, true);
+        assertTrue(registry.authority(stagedId).issuanceEnabled);
+    }
+
+    function testSubmitByAtMostOneDayAfterObservedAtAcrossAllFourActions() public {
+        assertEq(registry.MAX_ATTESTATION_SUBMIT_WINDOW(), 1 days);
+        uint64 now_ = uint64(vm.getBlockTimestamp());
+
+        // 1. Open: observedAt + 1 day + 1 fails; observedAt + 1 day succeeds.
+        {
+            IShared.NamespaceAttestation memory badOpen = _openAtt(registry, "winopen", tldController, 30 days);
+            badOpen.submitBy = badOpen.observedAt + 1 days + 1;
+            bytes[] memory badSigs = _signAttestation1(badOpen);
+            vm.prank(tldController);
+            vm.expectRevert(IShared.InvalidAttestation.selector);
+            registry.openNamespace("winopen", badOpen, badSigs, _simpleOpenConfig(tldController, treasury, 0, 0, true));
+
+            IShared.NamespaceAttestation memory okOpen = _openAtt(registry, "winopen", tldController, 30 days);
+            okOpen.submitBy = okOpen.observedAt + 1 days;
+            bytes[] memory okSigs = _signAttestation1(okOpen);
+            vm.prank(tldController);
+            registry.openNamespace("winopen", okOpen, okSigs, _simpleOpenConfig(tldController, treasury, 0, 0, true));
+        }
+
+        // 2. Refresh: observedAt + 1 day + 1 fails; observedAt + 1 day succeeds.
+        {
+            vm.warp(now_ + 60);
+            uint64 t1 = uint64(vm.getBlockTimestamp());
+            IShared.Authority memory a = registry.authority(ns);
+            IShared.NamespaceAttestation memory badRef = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Refresh,
+                namespaceId: ns,
+                controller: a.controller,
+                authorizationHash: a.authorizationHash,
+                evidenceHash: keccak256("win-ref"),
+                observedAt: t1,
+                validUntil: t1 + 30 days,
+                submitBy: t1 + 1 days + 1,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.bindingRevision
+            });
+            bytes[] memory badSigs = _signAttestation1(badRef);
+            vm.expectRevert(IShared.InvalidAttestation.selector);
+            registry.refreshNamespace(badRef, badSigs);
+
+            IShared.NamespaceAttestation memory okRef = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Refresh,
+                namespaceId: ns,
+                controller: a.controller,
+                authorizationHash: a.authorizationHash,
+                evidenceHash: keccak256("win-ref-ok"),
+                observedAt: t1,
+                validUntil: t1 + 30 days,
+                submitBy: t1 + 1 days,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.bindingRevision
+            });
+            bytes[] memory okSigs = _signAttestation1(okRef);
+            registry.refreshNamespace(okRef, okSigs);
+        }
+
+        // 3. Rebind: observedAt + 1 day + 1 fails; observedAt + 1 day succeeds.
+        {
+            vm.warp(vm.getBlockTimestamp() + 60);
+            uint64 t2 = uint64(vm.getBlockTimestamp());
+            address buyerCtrl = makeAddr("win-rebind-buyer");
+            IShared.NamespaceAttestation memory badReb = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Rebind,
+                namespaceId: ns,
+                controller: buyerCtrl,
+                authorizationHash: keccak256("win-rebind-auth"),
+                evidenceHash: keccak256("win-rebind-ev"),
+                observedAt: t2,
+                validUntil: t2 + 30 days,
+                submitBy: t2 + 1 days + 1,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: registry.authority(ns).bindingRevision
+            });
+            bytes[] memory badSigs = _signAttestation1(badReb);
+            vm.prank(buyerCtrl);
+            vm.expectRevert(IShared.InvalidAttestation.selector);
+            registry.rebindNamespace(badReb, badSigs, buyerCtrl, treasury, RENEWAL_PRICE);
+
+            IShared.NamespaceAttestation memory okReb = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Rebind,
+                namespaceId: ns,
+                controller: buyerCtrl,
+                authorizationHash: keccak256("win-rebind-auth"),
+                evidenceHash: keccak256("win-rebind-ev-ok"),
+                observedAt: t2,
+                validUntil: t2 + 30 days,
+                submitBy: t2 + 1 days,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: registry.authority(ns).bindingRevision
+            });
+            bytes[] memory okSigs = _signAttestation1(okReb);
+            vm.prank(buyerCtrl);
+            registry.rebindNamespace(okReb, okSigs, buyerCtrl, treasury, RENEWAL_PRICE);
+        }
+
+        // 4. Pause: observedAt + 1 day + 1 fails; observedAt + 1 day succeeds.
+        {
+            vm.warp(vm.getBlockTimestamp() + 60);
+            uint64 t3 = uint64(vm.getBlockTimestamp());
+            IShared.Authority memory a = registry.authority(ns);
+            IShared.NamespaceAttestation memory badPause = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Pause,
+                namespaceId: ns,
+                controller: address(0),
+                authorizationHash: a.authorizationHash,
+                evidenceHash: keccak256("win-pause"),
+                observedAt: t3,
+                validUntil: 0,
+                submitBy: t3 + 1 days + 1,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.bindingRevision
+            });
+            bytes[] memory badSigs = _signAttestation1(badPause);
+            vm.expectRevert(IShared.InvalidAttestation.selector);
+            registry.pauseNamespace(badPause, badSigs);
+
+            IShared.NamespaceAttestation memory okPause = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Pause,
+                namespaceId: ns,
+                controller: address(0),
+                authorizationHash: a.authorizationHash,
+                evidenceHash: keccak256("win-pause-ok"),
+                observedAt: t3,
+                validUntil: 0,
+                submitBy: t3 + 1 days,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.bindingRevision
+            });
+            bytes[] memory okSigs = _signAttestation1(okPause);
+            registry.pauseNamespace(okPause, okSigs);
+            assertTrue(registry.authority(ns).paused);
+        }
+    }
+
+    function _independentAttestationDigest(
+        IShared.NamespaceAttestation memory att,
+        uint256 chainId_,
+        address verifyingContract_
+    ) private pure returns (bytes32) {
+        bytes32 domainSep = keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256("Community Names"),
+                keccak256("5"),
+                chainId_,
+                verifyingContract_
+            )
+        );
+        bytes32 structHash = keccak256(
+            abi.encode(
+                keccak256(
+                    "NamespaceAttestation(uint8 action,bytes32 namespaceId,address controller,bytes32 authorizationHash,bytes32 evidenceHash,uint64 observedAt,uint64 validUntil,uint64 submitBy,uint64 checkerEpoch,uint64 expectedRevision)"
+                ),
+                uint8(att.action),
+                att.namespaceId,
+                att.controller,
+                att.authorizationHash,
+                att.evidenceHash,
+                att.observedAt,
+                att.validUntil,
+                att.submitBy,
+                att.checkerEpoch,
+                att.expectedRevision
+            )
+        );
+        return keccak256(abi.encodePacked(hex"1901", domainSep, structHash));
+    }
+
+    function testAttestationDomainBindsRegistryAndChainIndependently() public {
+        address[] memory list = new address[](1);
+        list[0] = checker1;
+        SharedNameRegistryV5 other = new SharedNameRegistryV5(admin, address(token), treasury, list, 1);
+
+        vm.warp(vm.getBlockTimestamp() + 10);
+        IShared.Authority memory a = registry.authority(ns);
+        uint64 now_ = uint64(vm.getBlockTimestamp());
+        IShared.NamespaceAttestation memory p = IShared.NamespaceAttestation({
+            action: IShared.AttestationAction.Pause,
+            namespaceId: ns,
+            controller: address(0),
+            authorizationHash: a.authorizationHash,
+            evidenceHash: keccak256("domain-ev"),
+            observedAt: now_,
+            validUntil: 0,
+            submitBy: now_ + 600,
+            checkerEpoch: registry.checkerEpoch(),
+            expectedRevision: a.bindingRevision
+        });
+
+        // Independently recomputed EIP-712 digest matches registry.attestationHash(p) byte-for-byte.
+        bytes32 expectedDigest = _independentAttestationDigest(p, block.chainid, address(registry));
+        assertEq(registry.attestationHash(p), expectedDigest);
+
+        // 1. Statement signed for another registry contract with the exact same checker is refused.
+        bytes[] memory foreignContractSigs = _signAttestation(other, p, _oneKey(CHECKER1_KEY));
+        vm.expectRevert(IShared.Unauthorized.selector);
+        registry.pauseNamespace(p, foreignContractSigs);
+
+        // 2. Statement signed for another chain ID (MegaETH mainnet 4326) with the same checker & address is refused.
+        bytes[] memory foreignChainSigs = new bytes[](1);
+        foreignChainSigs[0] = _signature(CHECKER1_KEY, _independentAttestationDigest(p, 4326, address(registry)));
+        vm.expectRevert(IShared.Unauthorized.selector);
+        registry.pauseNamespace(p, foreignChainSigs);
+
+        // 3. Statement signed with our independently computed digest for this chain and contract succeeds!
+        bytes[] memory goodSigs = new bytes[](1);
+        goodSigs[0] = _signature(CHECKER1_KEY, expectedDigest);
+        registry.pauseNamespace(p, goodSigs);
+        assertTrue(registry.authority(ns).paused);
+    }
+
+    function testPauseAndRebindRejectFutureOldRevisionStaleObservationWrongBindingNonzeroValidityAndWrongCaller()
+        public
+    {
+        address buyerCtrl = makeAddr("attack-buyer");
+        vm.warp(vm.getBlockTimestamp() + 100);
+        uint64 now_ = uint64(vm.getBlockTimestamp());
+        IShared.Authority memory a = registry.authority(ns);
+
+        // 1. Pause observed in the future (observedAt > block.timestamp) -> InvalidAttestation.
+        {
+            IShared.NamespaceAttestation memory futurePause = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Pause,
+                namespaceId: ns,
+                controller: address(0),
+                authorizationHash: a.authorizationHash,
+                evidenceHash: keccak256("future-pause"),
+                observedAt: now_ + 1,
+                validUntil: 0,
+                submitBy: now_ + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.bindingRevision
+            });
+            bytes[] memory sigs = _signAttestation1(futurePause);
+            vm.expectRevert(IShared.InvalidAttestation.selector);
+            registry.pauseNamespace(futurePause, sigs);
+        }
+
+        // 2. Pause whose ONLY invalid field is nonzero validUntil -> InvalidAttestation.
+        {
+            IShared.NamespaceAttestation memory nonzeroValidPause = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Pause,
+                namespaceId: ns,
+                controller: address(0),
+                authorizationHash: a.authorizationHash,
+                evidenceHash: keccak256("nonzero-valid-pause"),
+                observedAt: now_,
+                validUntil: now_ + 1,
+                submitBy: now_ + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.bindingRevision
+            });
+            bytes[] memory sigs = _signAttestation1(nonzeroValidPause);
+            vm.expectRevert(IShared.InvalidAttestation.selector);
+            registry.pauseNamespace(nonzeroValidPause, sigs);
+        }
+
+        // 3. Pause older than or equal to last observation -> InvalidAttestation.
+        {
+            IShared.NamespaceAttestation memory stalePause = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Pause,
+                namespaceId: ns,
+                controller: address(0),
+                authorizationHash: a.authorizationHash,
+                evidenceHash: keccak256("stale-pause"),
+                observedAt: a.observedAt,
+                validUntil: 0,
+                submitBy: now_ + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.bindingRevision
+            });
+            bytes[] memory sigs = _signAttestation1(stalePause);
+            vm.expectRevert(IShared.InvalidAttestation.selector);
+            registry.pauseNamespace(stalePause, sigs);
+        }
+
+        // 4. Pause for another binding (wrong authorizationHash) -> InvalidAttestation.
+        {
+            IShared.NamespaceAttestation memory wrongBindingPause = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Pause,
+                namespaceId: ns,
+                controller: address(0),
+                authorizationHash: keccak256("other-binding"),
+                evidenceHash: keccak256("wrong-bind-pause"),
+                observedAt: now_,
+                validUntil: 0,
+                submitBy: now_ + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.bindingRevision
+            });
+            bytes[] memory sigs = _signAttestation1(wrongBindingPause);
+            vm.expectRevert(IShared.InvalidAttestation.selector);
+            registry.pauseNamespace(wrongBindingPause, sigs);
+        }
+
+        // 5. Rebind submitted by non-controller (stranger or incumbent controller) -> Unauthorized.
+        IShared.NamespaceAttestation memory validRebind = IShared.NamespaceAttestation({
+            action: IShared.AttestationAction.Rebind,
+            namespaceId: ns,
+            controller: buyerCtrl,
+            authorizationHash: keccak256("buyer-auth-valid"),
+            evidenceHash: keccak256("buyer-ev-valid"),
+            observedAt: now_,
+            validUntil: now_ + 30 days,
+            submitBy: now_ + 600,
+            checkerEpoch: registry.checkerEpoch(),
+            expectedRevision: a.bindingRevision
+        });
+        bytes[] memory validRebindSigs = _signAttestation1(validRebind);
+        vm.prank(stranger);
+        vm.expectRevert(IShared.Unauthorized.selector);
+        registry.rebindNamespace(validRebind, validRebindSigs, buyerCtrl, treasury, RENEWAL_PRICE);
+        vm.prank(tldController);
+        vm.expectRevert(IShared.Unauthorized.selector);
+        registry.rebindNamespace(validRebind, validRebindSigs, buyerCtrl, treasury, RENEWAL_PRICE);
+
+        // Execute valid rebind so bindingRevision advances 1 -> 2.
+        vm.prank(buyerCtrl);
+        registry.rebindNamespace(validRebind, validRebindSigs, buyerCtrl, treasury, RENEWAL_PRICE);
+        assertEq(registry.authority(ns).bindingRevision, 2);
+
+        // 6. Pause and Rebind carrying the OLD bindingRevision (1) -> RevisionMismatch!
+        vm.warp(now_ + 60);
+        uint64 tLater = uint64(vm.getBlockTimestamp());
+        {
+            IShared.NamespaceAttestation memory oldRevPause = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Pause,
+                namespaceId: ns,
+                controller: address(0),
+                authorizationHash: keccak256("buyer-auth-valid"),
+                evidenceHash: keccak256("old-rev-pause"),
+                observedAt: tLater,
+                validUntil: 0,
+                submitBy: tLater + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: 1
+            });
+            bytes[] memory sigs = _signAttestation1(oldRevPause);
+            vm.expectRevert(IShared.RevisionMismatch.selector);
+            registry.pauseNamespace(oldRevPause, sigs);
+        }
+        {
+            address buyer2 = makeAddr("attack-buyer-2");
+            IShared.NamespaceAttestation memory oldRevRebind = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Rebind,
+                namespaceId: ns,
+                controller: buyer2,
+                authorizationHash: keccak256("buyer2-auth"),
+                evidenceHash: keccak256("old-rev-rebind"),
+                observedAt: tLater,
+                validUntil: tLater + 30 days,
+                submitBy: tLater + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: 1
+            });
+            bytes[] memory sigs = _signAttestation1(oldRevRebind);
+            vm.prank(buyer2);
+            vm.expectRevert(IShared.RevisionMismatch.selector);
+            registry.rebindNamespace(oldRevRebind, sigs, buyer2, treasury, RENEWAL_PRICE);
+        }
+    }
+
+    function testProposeAndActivateSuccessorRefuseAfterLapseAndPause() public {
+        MockSuccessorV5 succ = new MockSuccessorV5(address(registry));
+
+        // 1. proposeSuccessor & activateSuccessor refused after authority lapse.
+        {
+            bytes32 tLapse = _namespaceWith("succlapse", tldController, tldController, treasury, 0, 5 days, 8);
+            vm.prank(tldController);
+            registry.proposeSuccessor(tLapse, address(succ));
+            // Warp past both 5-day validity AND 7-day timelock without refreshing -> lapsed!
+            vm.warp(vm.getBlockTimestamp() + 7 days);
+            vm.startPrank(tldController);
+            vm.expectRevert(IShared.AuthorityUnavailable.selector);
+            registry.activateSuccessor(tLapse);
+            vm.expectRevert(IShared.AuthorityUnavailable.selector);
+            registry.proposeSuccessor(tLapse, address(succ));
+            vm.stopPrank();
+        }
+
+        // 2. proposeSuccessor & activateSuccessor refused after checker Pause.
+        {
+            bytes32 tPause = _namespaceWith("succpause", tldController, tldController, treasury, 0, 30 days, 8);
+            vm.prank(tldController);
+            registry.proposeSuccessor(tPause, address(succ));
+            vm.warp(vm.getBlockTimestamp() + 7 days);
+            IShared.Authority memory a = registry.authority(tPause);
+            uint64 now_ = uint64(vm.getBlockTimestamp());
+            IShared.NamespaceAttestation memory pAtt = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Pause,
+                namespaceId: tPause,
+                controller: address(0),
+                authorizationHash: a.authorizationHash,
+                evidenceHash: keccak256("pause-blocks-succ"),
+                observedAt: now_,
+                validUntil: 0,
+                submitBy: now_ + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.bindingRevision
+            });
+            bytes[] memory pSigs = _signAttestation1(pAtt);
+            registry.pauseNamespace(pAtt, pSigs);
+
+            vm.startPrank(tldController);
+            vm.expectRevert(IShared.AuthorityUnavailable.selector);
+            registry.activateSuccessor(tPause);
+            vm.expectRevert(IShared.AuthorityUnavailable.selector);
+            registry.proposeSuccessor(tPause, address(succ));
+            vm.stopPrank();
+        }
+    }
+
+    function testExportTokenDuringCheckerPauseAndWithNonzeroRecordVersion() public {
+        address holder2 = makeAddr("export-holder-2");
+        uint256 tok = _submit(_claim(ns, "exportv1"));
+        vm.prank(holder);
+        registry.setRecord(tok, bytes32("old"), bytes("prior-owner-record"));
+
+        // Transfer to holder2 -> recordVersion increments 0 -> 1 and old record is cleared!
+        vm.prank(holder);
+        registry.transferFrom(holder, holder2, tok);
+        assertEq(registry.recordVersion(tok), 1);
+        vm.prank(holder2);
+        registry.setRecord(tok, bytes32("cur"), bytes("new-owner-record"));
+
+        // Activate successor, THEN checkers pause the TLD!
+        MockSuccessorV5 succ = new MockSuccessorV5(address(registry));
+        vm.prank(tldController);
+        registry.proposeSuccessor(ns, address(succ));
+        vm.warp(vm.getBlockTimestamp() + 7 days);
+        _refresh(ns, uint64(vm.getBlockTimestamp() + 30 days));
+        vm.prank(tldController);
+        registry.activateSuccessor(ns);
+
+        vm.warp(vm.getBlockTimestamp() + 60);
+        IShared.Authority memory a = registry.authority(ns);
+        uint64 now_ = uint64(vm.getBlockTimestamp());
+        IShared.NamespaceAttestation memory pAtt = IShared.NamespaceAttestation({
+            action: IShared.AttestationAction.Pause,
+            namespaceId: ns,
+            controller: address(0),
+            authorizationHash: a.authorizationHash,
+            evidenceHash: keccak256("pause-during-export"),
+            observedAt: now_,
+            validUntil: 0,
+            submitBy: now_ + 600,
+            checkerEpoch: registry.checkerEpoch(),
+            expectedRevision: a.bindingRevision
+        });
+        bytes[] memory pSigs = _signAttestation1(pAtt);
+        registry.pauseNamespace(pAtt, pSigs);
+        assertTrue(registry.authority(ns).paused);
+
+        // Holder2 STILL exports cleanly during checker pause, carrying recordVersion == 1 and only new records!
+        vm.expectEmit(true, true, true, true, address(registry));
+        emit TokenExported(tok, ns, address(succ), holder2, 1);
+        vm.prank(holder2);
+        registry.exportToken(tok);
+
+        assertEq(uint8(registry.status(tok)), uint8(IShared.Status.Exported));
+        MockSuccessorV5.ExportedToken memory ex = succ.exportedToken(tok);
+        assertTrue(ex.exists);
+        assertEq(ex.holder, holder2);
+        assertEq(ex.recordVersion, 1);
+        assertEq(succ.readInheritedRecord(tok, bytes32("cur")), bytes("new-owner-record"));
+        assertEq(succ.readInheritedRecord(tok, bytes32("old")).length, 0);
+    }
+
+    function testGiftReentrancyBlockedByNonReentrant() public {
+        ReentrantGiftReceiverV5 opReceiver = new ReentrantGiftReceiverV5(registry);
+        bytes32 tld = _namespaceWith("giftreent", tldController, address(opReceiver), treasury, 0, 30 days, 8);
+
+        // opReceiver IS the live operator, so ONLY nonReentrant blocks the nested gift inside onERC721Received!
+        uint256 tok = opReceiver.startGift(tld, "firstgift");
+        assertEq(registry.ownerOf(tok), address(opReceiver));
+        assertTrue(opReceiver.attempted());
+        bytes memory err = opReceiver.revertData();
+        assertGe(err.length, 4);
+        bytes4 gotSel;
+        assembly ("memory-safe") {
+            gotSel := mload(add(err, 32))
+        }
+        assertEq(gotSel, ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        assertEq(registry.policy(tld).totalClaims, 1);
+        assertTrue(registry.available(tld, "reenteredgift"));
+    }
+
+    function testOpenConfigRejectsRoyaltyAbove10000AndNonzeroRoyaltyShownInQuotesAndFreeClaimEvent() public {
+        // 1. OpenConfig with royaltyBps == 10_001 is refused.
+        IShared.NamespaceAttestation memory badAtt = _openAtt(registry, "badroy", tldController, 30 days);
+        bytes[] memory badSigs = _signAttestation1(badAtt);
+        vm.prank(tldController);
+        vm.expectRevert(IShared.InvalidConfiguration.selector);
+        registry.openNamespace("badroy", badAtt, badSigs, _simpleOpenConfig(tldController, treasury, 0, 10_001, true));
+
+        // 2. Nonzero royaltyBps (750) appears in quote(), quotePaid(), AND emitted FreeNameClaimed event!
+        vm.startPrank(tldController);
+        IShared.PriceTier[] memory tiers = new IShared.PriceTier[](2);
+        tiers[0] = IShared.PriceTier(10e6, RENEWAL_PRICE);
+        tiers[1] = IShared.PriceTier(NFS, RENEWAL_PRICE);
+        registry.setLengthPrices(ns, tiers);
+        registry.setRoyaltyBps(ns, 750);
+        registry.setSalesEnabled(ns, true);
+        vm.stopPrank();
+
+        IShared.NameQuote memory q = registry.quote(ns, COMMUNITY, "freequote1");
+        assertEq(q.royaltyBps, 750);
+        IShared.PaidQuote memory pq = registry.quotePaid(ns, "a", 1);
+        assertEq(pq.royaltyBps, 750);
+
+        IShared.FreeClaim memory c = _claim(ns, "freequote1");
+        bytes memory grant = _signGrant(c);
+        bytes32 reqHash = registry.requestHash(c);
+        bytes32 nKey = registry.nameKeyFor(ns, "freequote1");
+        uint256 expectedTok = registry.tokenIdFor(nKey, 1);
+        uint64 expectedExp = uint64(vm.getBlockTimestamp() + 365 days);
+
+        vm.expectEmit(true, true, true, true, address(registry));
+        emit FreeNameClaimed(
+            ns,
+            COMMUNITY,
+            c.requestId,
+            reqHash,
+            nKey,
+            "freequote1",
+            expectedTok,
+            1,
+            holder,
+            expectedExp,
+            RENEWAL_PRICE,
+            750
+        );
+        vm.prank(submitter);
+        uint256 claimedTok = registry.claimFreeName(c, grant);
+        assertEq(claimedTok, expectedTok);
+        assertEq(registry.lockedRoyaltyBps(claimedTok), 750);
     }
 }

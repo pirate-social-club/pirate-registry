@@ -39,7 +39,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
             validUntil: now_ + lifetime_,
             submitBy: now_ + 600,
             checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: a.revision
+            expectedRevision: a.bindingRevision
         });
         bytes[] memory sigs = _signAttestation1(att);
         vm.prank(newCtrl);
@@ -437,7 +437,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
             validUntil: now_ + 10 days,
             submitBy: now_ + 600,
             checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: before_.revision
+            expectedRevision: before_.bindingRevision
         });
         bytes[] memory sigs = _signAttestation1(att);
         vm.expectEmit(true, false, false, true, address(registry));
@@ -529,9 +529,11 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
         vm.prank(tldController);
         registry.setNamespaceIssuance(ns, false);
         assertEq(registry.authority(ns).revision, 2);
+        assertEq(registry.authority(ns).bindingRevision, 1);
         vm.warp(vm.getBlockTimestamp() + 1);
         IShared.Authority memory a = registry.authority(ns);
-        IShared.NamespaceAttestation memory badRefresh = IShared.NamespaceAttestation({
+        // Refresh while local issuance is off succeeds without turning issuance on or changing revisions.
+        IShared.NamespaceAttestation memory offRefresh = IShared.NamespaceAttestation({
             action: IShared.AttestationAction.Refresh,
             namespaceId: ns,
             controller: a.controller,
@@ -541,15 +543,19 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
             validUntil: uint64(vm.getBlockTimestamp() + 10 days),
             submitBy: uint64(vm.getBlockTimestamp() + 600),
             checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: a.revision
+            expectedRevision: a.bindingRevision
         });
-        bytes[] memory sigs = _signAttestation1(badRefresh);
-        vm.expectRevert(IShared.AuthorityUnavailable.selector);
-        registry.refreshNamespace(badRefresh, sigs);
+        bytes[] memory sigs = _signAttestation1(offRefresh);
+        registry.refreshNamespace(offRefresh, sigs);
+        assertFalse(registry.authority(ns).issuanceEnabled);
+        assertEq(registry.authority(ns).revision, 2);
+        assertEq(registry.authority(ns).bindingRevision, 1);
+        assertEq(registry.authority(ns).validUntil, uint64(vm.getBlockTimestamp() + 10 days));
 
         vm.prank(tldController);
         registry.setNamespaceIssuance(ns, true);
         assertEq(registry.authority(ns).revision, 3);
+        assertEq(registry.authority(ns).bindingRevision, 1);
         assertFalse(registry.quote(ns, COMMUNITY, c.label).issuanceEnabled);
         IShared.ScopeAuthorization memory sa = _authorization(ns, COMMUNITY);
         sa.namespaceAuthorizationRevision = 3;

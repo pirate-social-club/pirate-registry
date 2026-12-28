@@ -197,7 +197,7 @@ abstract contract SharedNameRegistryV5TestBase is Test {
             validUntil: validUntil_,
             submitBy: now_ + 600,
             checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: a.revision
+            expectedRevision: a.bindingRevision
         });
         bytes[] memory sigs = _signAttestation1(att);
         registry.refreshNamespace(att, sigs);

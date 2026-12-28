@@ -59,7 +59,7 @@ const claimBlockHash = h('5');
 const relayHash = h('6');
 const baseAuthority = {
   tld, controller: tldController, authorizationHash: h('7'), evidenceHash: h('8'), observedAt: 950n,
-  validUntil: 1800n, revision: 2n, freshnessVersion: 4n, issuanceEnabled: true, opened: true,
+  validUntil: 1800n, revision: 2n, bindingRevision: 1n, freshnessVersion: 4n, issuanceEnabled: true, paused: false, opened: true,
 };
 const authorization: ScopeAuthorizationV5 = {
   namespaceId, communityId: h('9'), installationId: h('a'), controller: recipient,

@@ -34,6 +34,7 @@ contract SharedNameRegistryV5 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
     uint256 public constant MAX_REMAINING = 3650 days;
     uint256 public constant MAX_RECORD_BYTES = 1024;
     uint256 public constant MAX_AUTHORITY_LIFETIME = 30 days;
+    uint256 public constant MAX_ATTESTATION_SUBMIT_WINDOW = 1 days;
     uint256 public constant TIMELOCK_DELAY = 7 days;
     uint256 public constant MAX_GRANT_LIFETIME = 15 minutes;
     uint256 public constant NOT_FOR_SALE = type(uint256).max;
@@ -470,7 +471,9 @@ contract SharedNameRegistryV5 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         a.observedAt = att.observedAt;
         a.validUntil = att.validUntil;
         a.revision = 1;
+        a.bindingRevision = 1;
         a.freshnessVersion = 1;
+        a.paused = false;
 
         SaleConfig storage sc = _saleConfigs[namespaceId];
         sc.operator = config.operator;
@@ -520,13 +523,14 @@ contract SharedNameRegistryV5 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         _emitAuthority(namespaceId, a);
     }
 
-    /// @notice Permissionless freshness refresh on the same still-enabled
-    /// authority hash (including after a 30-day lapse). Changes only freshness;
-    /// never bumps `revision` and never blocks a newer rebind.
+    /// @notice Permissionless freshness refresh on the same non-paused binding
+    /// (including while local issuance is off or after a 30-day lapse). Changes
+    /// only freshness; never switches issuance on, never bumps `revision` or
+    /// `bindingRevision`, and never blocks a newer rebind.
     function refreshNamespace(NamespaceAttestation calldata att, bytes[] calldata checkerSigs) external {
         Authority storage a = _authority(att.namespaceId);
-        if (att.expectedRevision != a.revision) revert RevisionMismatch();
-        if (!a.issuanceEnabled) revert AuthorityUnavailable();
+        if (att.expectedRevision != a.bindingRevision) revert RevisionMismatch();
+        if (a.paused) revert AuthorityUnavailable();
         if (
             att.controller != a.controller || att.authorizationHash != a.authorizationHash
                 || att.observedAt <= a.observedAt || att.validUntil < a.validUntil
@@ -544,11 +548,11 @@ contract SharedNameRegistryV5 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
     }
 
     /// @notice Permissionless pause when checkers attest that Handshake control
-    /// or the TXT binding was lost. Stops new issuance and privileged TLD writes
-    /// immediately; never affects existing holders or payee withdrawals.
+    /// or the TXT binding was lost. Stops new issuance, refreshes and privileged
+    /// TLD writes immediately; never affects existing holders or withdrawals.
     function pauseNamespace(NamespaceAttestation calldata att, bytes[] calldata checkerSigs) external {
         Authority storage a = _authority(att.namespaceId);
-        if (att.expectedRevision != a.revision) revert RevisionMismatch();
+        if (att.expectedRevision != a.bindingRevision) revert RevisionMismatch();
         if (
             att.controller != address(0) || att.authorizationHash != a.authorizationHash || att.validUntil != 0
                 || att.observedAt <= a.observedAt
@@ -561,7 +565,9 @@ contract SharedNameRegistryV5 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         a.observedAt = att.observedAt;
         a.validUntil = att.observedAt;
         a.issuanceEnabled = false;
+        a.paused = true;
         a.revision++;
+        a.bindingRevision++;
         a.freshnessVersion++;
         emit NamespacePaused(att.namespaceId, att.evidenceHash, att.observedAt, a.revision);
         _emitAuthority(att.namespaceId, a);
@@ -580,7 +586,7 @@ contract SharedNameRegistryV5 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         uint256 resetAnnualRenewalPrice
     ) external {
         Authority storage a = _authority(att.namespaceId);
-        if (att.expectedRevision != a.revision) revert RevisionMismatch();
+        if (att.expectedRevision != a.bindingRevision) revert RevisionMismatch();
         if (att.controller == address(0) || att.authorizationHash == bytes32(0) || att.observedAt <= a.observedAt) {
             revert InvalidAttestation();
         }
@@ -605,7 +611,9 @@ contract SharedNameRegistryV5 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         a.observedAt = att.observedAt;
         a.validUntil = att.validUntil;
         a.issuanceEnabled = false;
+        a.paused = false;
         a.revision++;
+        a.bindingRevision++;
         a.freshnessVersion++;
         emit NamespaceRebound(att.namespaceId, att.controller, att.authorizationHash, a.revision);
         _emitAuthority(att.namespaceId, a);
@@ -1572,7 +1580,10 @@ contract SharedNameRegistryV5 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         if (att.action != expectedAction) revert InvalidAttestation();
         if (att.checkerEpoch != checkerEpoch) revert CheckerEpochMismatch();
         if (block.timestamp > att.submitBy) revert AttestationExpired();
-        if (att.evidenceHash == bytes32(0) || att.observedAt == 0 || att.observedAt > block.timestamp) {
+        if (
+            att.evidenceHash == bytes32(0) || att.observedAt == 0 || att.observedAt > block.timestamp
+                || uint256(att.submitBy) - att.observedAt > MAX_ATTESTATION_SUBMIT_WINDOW
+        ) {
             revert InvalidAttestation();
         }
         uint256 count = checkerSigs.length;

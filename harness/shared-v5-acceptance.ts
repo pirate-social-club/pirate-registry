@@ -360,6 +360,33 @@ async function main() {
     await writeUsdc(9, 'approve', [registry, 2_000_000_000n]);
     await settle();
 
+    // Exercise permissionless 30-day refreshNamespace from a non-controller account (buyer),
+    // confirming freshnessVersion advances while revision and bindingRevision stay 1.
+    await testClient.increaseTime({ seconds: 10 });
+    await settle();
+    const nowRefresh = await currentNow();
+    const waveRefreshAtt: NamespaceAttestationV5 = {
+      action: 2,
+      namespaceId: waveNs,
+      controller: communityController.address,
+      authorizationHash: waveAuthHash,
+      evidenceHash: keccak256(stringToHex('wave-ev-refresh-2')),
+      observedAt: nowRefresh,
+      validUntil: nowRefresh + 30n * 86400n,
+      submitBy: nowRefresh + 1800n,
+      checkerEpoch: 1n,
+      expectedRevision: 1n,
+    };
+    await writeReg(8, 'refreshNamespace', [waveRefreshAtt, await signAttestation(waveRefreshAtt)]);
+    await settle();
+    const refreshedAuth = await publicClient.readContract({
+      address: registry, abi: v5Artifact.abi, functionName: 'authority', args: [waveNs],
+    }) as { revision: bigint; bindingRevision: bigint; freshnessVersion: bigint; paused: boolean };
+    assert.equal(refreshedAuth.revision, 1n);
+    assert.equal(refreshedAuth.bindingRevision, 1n);
+    assert.equal(refreshedAuth.freshnessVersion, 2n);
+    assert.equal(refreshedAuth.paused, false);
+
     const makeProofs = (authHash: Hex, extUntil: bigint, scopeEv: Hex): V5ScopeProofPort => ({
       async verifyNamespace() { return { namespaceAuthorizationHash: authHash, validUntil: extUntil, finish: async () => {} }; },
       async verifyScope() { return { evidenceHash: scopeEv, validUntil: extUntil, finish: async () => {} }; },
@@ -400,7 +427,8 @@ async function main() {
     // Public register() buys 1-emoji name (xn--qg8h) with maxRoyaltyBps=500;
     // seller sells auctioned closed name (club -> 75e6 renewal) and coin-store name (abc -> 10e6 renewal, price=0);
     // operator directly gifts blocked NOT_FOR_SALE name (vipgift -> 12e6 renewal, 5% royalty).
-    await writeReg(8, 'register', [waveNs, 'xn--qg8h', 1, buyer.address, 500_000_000n, 50_000_000n, 500, now0 + 3600n]);
+    const nowAfterRefresh = await currentNow();
+    await writeReg(8, 'register', [waveNs, 'xn--qg8h', 1, buyer.address, 500_000_000n, 50_000_000n, 500, nowAfterRefresh + 3600n]);
     await writeReg(9, 'sell', [waveNs, 'club', 2, buyer.address, 1_000_000_000n]);
     await writeReg(9, 'sell', [waveNs, 'abc', 1, buyer.address, 0n]);
     await writeReg(6, 'gift', [waveNs, 'vipgift', memberA.address]);
@@ -459,10 +487,11 @@ async function main() {
       runtimeBytes: liveRuntimeBytes,
       completeInitCodeBytes: sharedRegistryV5Sizes.completeInitCodeBytes,
       checks: [
-        'verifySharedSourceV5', 'permissionless_2of3_openNamespace', 'emoji_tld_30d_authority',
-        'cyrillic_tld_display_fallback', 'emoji_free_claim_and_reconcile', 'longest_63b_emoji_claim',
-        'public_register_1_emoji_with_royalty_cap', 'seller_door_auction_and_zero_price',
-        'operator_gift_blocked_name_and_erc2981', 'resolveSharedNameV5_emoji', 'tokenURI_json_and_strict_xml',
+        'verifySharedSourceV5', 'permissionless_2of3_openNamespace', 'permissionless_2of3_refreshNamespace',
+        'emoji_tld_30d_authority', 'cyrillic_tld_display_fallback', 'emoji_free_claim_and_reconcile',
+        'longest_63b_emoji_claim', 'public_register_1_emoji_with_royalty_cap',
+        'seller_door_auction_and_zero_price', 'operator_gift_blocked_name_and_erc2981',
+        'resolveSharedNameV5_emoji', 'tokenURI_json_and_strict_xml',
       ],
     }, null, 2));
   } finally {

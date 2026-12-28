@@ -30,8 +30,10 @@ interface ISharedNameRegistryV5 is IERC2981 {
         uint64 observedAt;
         uint64 validUntil;
         uint64 revision;
+        uint64 bindingRevision;
         uint64 freshnessVersion;
         bool issuanceEnabled;
+        bool paused;
         bool opened;
     }
 
@@ -106,6 +108,10 @@ interface ISharedNameRegistryV5 is IERC2981 {
         bool salesEnabled;
     }
 
+    /// @notice Checker-signed ownership statement. `expectedRevision` must be
+    /// `0` for `Open` and equal to `Authority.bindingRevision` for `Refresh`,
+    /// `Rebind`, and `Pause`. `submitBy` may be at most
+    /// `MAX_ATTESTATION_SUBMIT_WINDOW` (1 day) after `observedAt`.
     struct NamespaceAttestation {
         AttestationAction action;
         bytes32 namespaceId;

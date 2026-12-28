@@ -717,7 +717,7 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
             validUntil: midTs + 30 days + 1,
             submitBy: midTs + 600,
             checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: a.revision
+            expectedRevision: a.bindingRevision
         });
         bytes[] memory overSigs = _signAttestation1(overRefresh);
         vm.expectRevert(IShared.InvalidAttestation.selector);

@@ -84,8 +84,10 @@ export interface SharedV5QuoteSnapshot {
     observedAt: bigint;
     validUntil: bigint;
     revision: bigint;
+    bindingRevision: bigint;
     freshnessVersion: bigint;
     issuanceEnabled: boolean;
+    paused: boolean;
     opened: boolean;
   };
   externalValidUntil: {
@@ -242,12 +244,12 @@ export function prepareSharedClaimV5(abi: Abi, source: SharedV5SourceSelection,
   for (const value of [authority.observedAt, authority.validUntil]) uint64(value);
   nonzero32(authority.evidenceHash);
   for (const value of [scope.revision, scope.namespaceAuthorizationRevision, quote.generation, quote.authorityRevision,
-    quote.policyRevision, authority.revision, authority.freshnessVersion]) uint64(value, true);
+    quote.policyRevision, authority.revision, authority.bindingRevision, authority.freshnessVersion]) uint64(value, true);
   for (const value of [scope.totalClaims, scope.totalClaimLimit]) uint64(value);
   const minLen = Number(quote.minFreeLabelLength);
   requireV5(Number.isInteger(minLen) && minLen >= 1 && minLen <= 63, 'v5_policy');
   requireV5(visLen >= minLen, 'v5_not_free');
-  requireV5(authority.issuanceEnabled && authority.validUntil > now
+  requireV5(authority.issuanceEnabled && !authority.paused && authority.validUntil > now
     && externalValidUntil.namespace > now
     && authority.observedAt <= block.timestamp && authority.validUntil > authority.observedAt
     && authority.validUntil - authority.observedAt <= MAX_AUTHORITY_LIFETIME,
