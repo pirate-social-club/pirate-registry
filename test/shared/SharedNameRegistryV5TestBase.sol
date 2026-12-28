@@ -10,18 +10,24 @@ abstract contract SharedNameRegistryV5TestBase is Test {
     // Disposable local fixtures only. These are not selected live fees or keys.
     uint256 internal constant GRANT_KEY = 0x12345;
     uint256 internal constant ALT_GRANT_KEY = 0x34567;
+    uint256 internal constant CHECKER1_KEY = 0x11111;
+    uint256 internal constant CHECKER2_KEY = 0x22222;
+    uint256 internal constant CHECKER3_KEY = 0x33333;
     // Launch default ~$0.10/year in 6-decimal USD stablecoin native units.
     uint256 internal constant RENEWAL_PRICE = 100_000;
     uint64 internal constant DEFAULT_AUTH_LIFETIME = 7 days;
     bytes32 internal constant COMMUNITY = keccak256("fixture-community-instance");
     address internal admin = makeAddr("platform-admin");
-    address internal refresher = makeAddr("authority-refresher");
+    address internal tldController = makeAddr("tld-controller");
     address internal treasury = makeAddr("platform-treasury");
     address internal submitter = makeAddr("claim-submitter");
     address internal stranger = makeAddr("stranger");
     address internal holder = makeAddr("member-holder");
     address internal grantSigner;
     address internal altGrantSigner;
+    address internal checker1;
+    address internal checker2;
+    address internal checker3;
     MockUSDC internal token;
     SharedNameRegistryV5 internal registry;
     bytes32 internal ns;
@@ -33,45 +39,130 @@ abstract contract SharedNameRegistryV5TestBase is Test {
         vm.roll(100);
         grantSigner = vm.addr(GRANT_KEY);
         altGrantSigner = vm.addr(ALT_GRANT_KEY);
+        checker1 = vm.addr(CHECKER1_KEY);
+        checker2 = vm.addr(CHECKER2_KEY);
+        checker3 = vm.addr(CHECKER3_KEY);
         token = new MockUSDC();
-        registry = new SharedNameRegistryV5(admin, address(token), treasury);
-        vm.prank(admin);
-        registry.setRefresher(refresher);
-        ns = _namespace("testtld", false);
+        address[] memory initialCheckers = new address[](1);
+        initialCheckers[0] = checker1;
+        registry = new SharedNameRegistryV5(admin, address(token), treasury, initialCheckers, 1);
+        ns = _namespace("testtld");
         token.mint(holder, 1000e6);
         vm.prank(holder);
         token.approve(address(registry), type(uint256).max);
     }
 
-    function _namespace(string memory tld, bool migration) internal returns (bytes32 id) {
-        return _namespaceWith(tld, migration, admin, treasury, 10_000, DEFAULT_AUTH_LIFETIME, 8);
+    function _signAttestation(SharedNameRegistryV5 reg_, IShared.NamespaceAttestation memory att, uint256[] memory keys)
+        internal
+        view
+        returns (bytes[] memory sigs)
+    {
+        uint256 count = keys.length;
+        uint256[] memory sorted = new uint256[](count);
+        for (uint256 i; i < count; ++i) {
+            sorted[i] = keys[i];
+        }
+        // Insertion sort by ascending signer address so contract check `signer > lastSigner` passes.
+        for (uint256 i = 1; i < count; ++i) {
+            uint256 key = sorted[i];
+            address addr = vm.addr(key);
+            uint256 j = i;
+            while (j > 0 && vm.addr(sorted[j - 1]) > addr) {
+                sorted[j] = sorted[j - 1];
+                --j;
+            }
+            sorted[j] = key;
+        }
+        bytes32 digest = reg_.attestationHash(att);
+        sigs = new bytes[](count);
+        for (uint256 i; i < count; ++i) {
+            sigs[i] = _signature(sorted[i], digest);
+        }
+    }
+
+    function _signAttestation1(IShared.NamespaceAttestation memory att) internal view returns (bytes[] memory sigs) {
+        uint256[] memory keys = new uint256[](1);
+        keys[0] = CHECKER1_KEY;
+        return _signAttestation(registry, att, keys);
+    }
+
+    function _defaultTiers(uint256 renewalPrice_) internal pure returns (IShared.PriceTier[] memory tiers) {
+        tiers = new IShared.PriceTier[](1);
+        tiers[0] = IShared.PriceTier(type(uint256).max, renewalPrice_);
+    }
+
+    function _namespace(string memory tld) internal returns (bytes32 id) {
+        return _namespaceWith(tld, tldController, tldController, treasury, 10_000, DEFAULT_AUTH_LIFETIME, 8);
+    }
+
+    function _defaultOpenConfig(
+        bytes32 expectedId,
+        address operator_,
+        address payee_,
+        uint16 maxPirateFeeBps_,
+        uint8 minFreeLength_
+    ) internal view returns (IShared.OpenConfig memory) {
+        return IShared.OpenConfig({
+            operator: operator_,
+            payee: payee_,
+            maxPirateFeeBps: maxPirateFeeBps_,
+            royaltyBps: 0,
+            totalClaimLimit: 100,
+            minFreeLabelLength: minFreeLength_,
+            lengthPrices: _defaultTiers(RENEWAL_PRICE),
+            premiumPrices: new IShared.LabelPrice[](0),
+            reservations: new IShared.InitialReservation[](0),
+            enableScope: true,
+            initialScope: IShared.InitialScope({
+                authorization: _authorization(expectedId, COMMUNITY),
+                submitter: submitter,
+                grantSigner: grantSigner,
+                totalClaimLimit: 50
+            }),
+            issuanceEnabled: true,
+            salesEnabled: false
+        });
     }
 
     function _namespaceWith(
         string memory tld,
-        bool migration,
+        address controller_,
         address operator_,
         address payee_,
         uint16 pirateFeeBps_,
-        uint64 maxLifetime_,
+        uint64 lifetime_,
         uint8 minFreeLength_
     ) internal returns (bytes32 id) {
-        vm.startPrank(admin);
-        id = registry.registerNamespace(tld, migration, operator_, payee_, pirateFeeBps_, maxLifetime_, RENEWAL_PRICE);
-        registry.attestNamespace(
-            id,
-            keccak256("fixture-hns-authorization"),
-            keccak256("fixture-hns-proof"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 1 days),
-            !migration,
-            bytes32(0)
-        );
-        registry.configurePolicy(id, 100, minFreeLength_);
-        if (!migration) {
-            registry.authorizeScope(_authorization(id, COMMUNITY), submitter, grantSigner, 50, 0);
+        uint16 savedDefault = registry.defaultPirateFeeBps();
+        if (savedDefault != pirateFeeBps_) {
+            vm.prank(admin);
+            registry.setDefaultPirateFeeBps(pirateFeeBps_);
         }
-        vm.stopPrank();
+        bytes32 expectedId = registry.namespaceIdFor(tld);
+        IShared.NamespaceAttestation memory att;
+        {
+            uint64 now_ = uint64(vm.getBlockTimestamp());
+            att = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Open,
+                namespaceId: expectedId,
+                controller: controller_,
+                authorizationHash: keccak256("fixture-hns-authorization"),
+                evidenceHash: keccak256("fixture-hns-proof"),
+                observedAt: now_,
+                validUntil: now_ + (lifetime_ == 0 ? DEFAULT_AUTH_LIFETIME : lifetime_),
+                submitBy: now_ + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: 0
+            });
+        }
+        IShared.OpenConfig memory cfg = _defaultOpenConfig(expectedId, operator_, payee_, pirateFeeBps_, minFreeLength_);
+        bytes[] memory sigs = _signAttestation1(att);
+        vm.prank(controller_);
+        id = registry.openNamespace(tld, att, sigs, cfg);
+        if (savedDefault != pirateFeeBps_) {
+            vm.prank(admin);
+            registry.setDefaultPirateFeeBps(savedDefault);
+        }
     }
 
     function _authorization(bytes32 id, bytes32 community) internal view returns (IShared.ScopeAuthorization memory) {
@@ -88,8 +179,28 @@ abstract contract SharedNameRegistryV5TestBase is Test {
 
     function _authorize(IShared.ScopeAuthorization memory a, uint64 limit) internal {
         uint64 revision = registry.scope(a.namespaceId, a.communityId).revision;
-        vm.prank(admin);
+        address ctrl = registry.authority(a.namespaceId).controller;
+        vm.prank(ctrl);
         registry.authorizeScope(a, submitter, grantSigner, limit, revision);
+    }
+
+    function _refresh(bytes32 id, uint64 validUntil_) internal {
+        IShared.Authority memory a = registry.authority(id);
+        uint64 now_ = uint64(vm.getBlockTimestamp());
+        IShared.NamespaceAttestation memory att = IShared.NamespaceAttestation({
+            action: IShared.AttestationAction.Refresh,
+            namespaceId: id,
+            controller: a.controller,
+            authorizationHash: a.authorizationHash,
+            evidenceHash: keccak256(abi.encode("fixture-refresh", id, now_, validUntil_)),
+            observedAt: now_,
+            validUntil: validUntil_,
+            submitBy: now_ + 600,
+            checkerEpoch: registry.checkerEpoch(),
+            expectedRevision: a.revision
+        });
+        bytes[] memory sigs = _signAttestation1(att);
+        registry.refreshNamespace(att, sigs);
     }
 
     function _claim(bytes32 id, string memory label) internal returns (IShared.FreeClaim memory c) {
@@ -147,8 +258,9 @@ abstract contract SharedNameRegistryV5TestBase is Test {
 
     function _expectAuthorize(bytes4 reason, IShared.ScopeAuthorization memory a, uint64 limit) internal {
         uint64 revision = registry.scope(a.namespaceId, a.communityId).revision;
+        address ctrl = registry.authority(a.namespaceId).controller;
         vm.expectRevert(reason);
-        vm.prank(admin);
+        vm.prank(ctrl);
         registry.authorizeScope(a, submitter, grantSigner, limit, revision);
     }
 

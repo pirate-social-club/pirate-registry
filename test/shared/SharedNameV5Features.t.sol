@@ -40,7 +40,7 @@ contract ReentrantSellerRecipient is IERC721Receiver {
                     revertData = err;
                 }
             } else if (mode == 2) {
-                try target.register(ns, "reenter2", 1, address(this), 100e6, type(uint256).max, block.timestamp) {}
+                try target.register(ns, "reenter2", 1, address(this), 100e6, type(uint256).max, 0, block.timestamp) {}
                 catch (bytes memory err) {
                     revertData = err;
                 }
@@ -85,6 +85,7 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
         uint64 expiry,
         uint256 primaryPrice,
         uint256 annualRenewalPrice,
+        uint16 royaltyBps,
         uint256 cost
     );
     event SellerSet(bytes32 indexed namespaceId, address indexed seller, bool allowed);
@@ -120,18 +121,7 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
     }
 
     function _setupSalesTld(string memory tld, uint16 feeBps) private returns (bytes32 id) {
-        id = _namespaceWith(tld, false, op, payee, feeBps, 730 days, 8);
-        uint64 nowTs = uint64(vm.getBlockTimestamp());
-        vm.prank(admin);
-        registry.attestNamespace(
-            id,
-            keccak256("fixture-hns-authorization"),
-            keccak256("fixture-hns-proof-730d"),
-            nowTs,
-            nowTs + 730 days,
-            true,
-            bytes32(0)
-        );
+        id = _namespaceWith(tld, tldController, op, payee, feeBps, 30 days, 8);
         IShared.PriceTier[] memory tiers = new IShared.PriceTier[](8);
         tiers[0] = IShared.PriceTier(500e6, RENEWAL_PRICE); // 1 visible char
         tiers[1] = IShared.PriceTier(200e6, RENEWAL_PRICE); // 2 visible chars
@@ -196,7 +186,7 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
 
         // Plain register() stays open without any signature for emoji names.
         vm.prank(buyer);
-        uint256 waveId = registry.register(id, ONE_EMOJI, 1, buyer, 500e6, RENEWAL_PRICE, vm.getBlockTimestamp());
+        uint256 waveId = registry.register(id, ONE_EMOJI, 1, buyer, 500e6, RENEWAL_PRICE, 0, vm.getBlockTimestamp());
         assertEq(registry.ownerOf(waveId), buyer);
 
         // Own price (setPremiumPrices), reserved (NOT_FOR_SALE), and held (setReservations) all work with emoji.
@@ -209,13 +199,14 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
         (uint256 premSevenP,) = registry.priceOf(id, SEVEN_EMOJI);
         assertEq(premSevenP, 77e6);
         vm.prank(buyer);
-        uint256 premEmojiId = registry.register(id, SEVEN_EMOJI, 1, buyer, 77e6, RENEWAL_PRICE, vm.getBlockTimestamp());
+        uint256 premEmojiId =
+            registry.register(id, SEVEN_EMOJI, 1, buyer, 77e6, RENEWAL_PRICE, 0, vm.getBlockTimestamp());
         assertEq(registry.ownerOf(premEmojiId), buyer);
 
         // Reserved (NOT_FOR_SALE) emoji blocks both register and claimFreeName.
         vm.prank(buyer);
         vm.expectRevert(IShared.NotForSale.selector);
-        registry.register(id, MIXED_NIGHTOWL_WAVE, 1, buyer, 1000e6, RENEWAL_PRICE, vm.getBlockTimestamp());
+        registry.register(id, MIXED_NIGHTOWL_WAVE, 1, buyer, 1000e6, RENEWAL_PRICE, 0, vm.getBlockTimestamp());
         _expectSubmit(IShared.NotFree.selector, _claimFor(id, COMMUNITY, MIXED_NIGHTOWL_WAVE, holder));
 
         // Held emoji refuses stranger and allows the reserved recipient.
@@ -241,16 +232,14 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
         assertEq(registry.ownerOf(id2), holder);
 
         // Invalid TLDs stay refused.
-        vm.startPrank(admin);
         vm.expectRevert(SharedNameKeysV5.NonCanonicalLabel.selector);
-        registry.registerNamespace("xn--", false, op, payee, 1000, 30 days, RENEWAL_PRICE);
+        registry.namespaceIdFor("xn--");
         vm.expectRevert(SharedNameKeysV5.NonCanonicalLabel.selector);
-        registry.registerNamespace("ab--cd", false, op, payee, 1000, 30 days, RENEWAL_PRICE);
+        registry.namespaceIdFor("ab--cd");
         vm.expectRevert(SharedNameKeysV5.NonCanonicalLabel.selector);
-        registry.registerNamespace("-bad", false, op, payee, 1000, 30 days, RENEWAL_PRICE);
+        registry.namespaceIdFor("-bad");
         vm.expectRevert(SharedNameKeysV5.NonCanonicalLabel.selector);
-        registry.registerNamespace("bad-", false, op, payee, 1000, 30 days, RENEWAL_PRICE);
-        vm.stopPrank();
+        registry.namespaceIdFor("bad-");
     }
 
     // ------------------------------------------------------------------
@@ -328,7 +317,8 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
         // 4: 🌊.harbor (Active)
         {
             vm.prank(buyer);
-            uint256 id4 = registry.register(harborNs, ONE_EMOJI, 1, buyer, 500e6, RENEWAL_PRICE, vm.getBlockTimestamp());
+            uint256 id4 =
+                registry.register(harborNs, ONE_EMOJI, 1, buyer, 500e6, RENEWAL_PRICE, 0, vm.getBlockTimestamp());
             assertEq(
                 registry.tokenURI(id4),
                 _expectedTokenUri(
@@ -472,7 +462,7 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.sell(tldA, "alpha", 1, winner, 100e6);
 
-        // Input validation: years 0/6, zero recipient, price > uint128.max.
+        // Input validation: years 0/6, zero recipient, price > MAX_SELL_PRICE (5 * uint128.max).
         vm.startPrank(seller);
         vm.expectRevert(IShared.InvalidYears.selector);
         registry.sell(tldA, "alpha", 0, winner, 100e6);
@@ -480,8 +470,9 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
         registry.sell(tldA, "alpha", 6, winner, 100e6);
         vm.expectRevert(IShared.InvalidClaim.selector);
         registry.sell(tldA, "alpha", 1, address(0), 100e6);
+        uint256 overMax = registry.MAX_SELL_PRICE() + 1;
         vm.expectRevert(IShared.InvalidPrices.selector);
-        registry.sell(tldA, "alpha", 1, winner, uint256(type(uint128).max) + 1);
+        registry.sell(tldA, "alpha", 1, winner, overMax);
         vm.stopPrank();
 
         // Sales disabled refuses sell.
@@ -494,23 +485,13 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
         registry.setSalesEnabled(tldA, true);
 
         // Authority disabled or expired refuses sell.
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceIssuance(tldA, false);
         vm.prank(seller);
         vm.expectRevert(IShared.AuthorityUnavailable.selector);
         registry.sell(tldA, "alpha", 1, winner, 100e6);
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceIssuance(tldA, true);
-
-        // Migration-required namespace refuses sell.
-        bytes32 migNs = _namespaceWith("migdoor", true, op, payee, 1000, 30 days, 8);
-        vm.startPrank(op);
-        registry.setSalesEnabled(migNs, true);
-        registry.setSeller(migNs, seller, true);
-        vm.stopPrank();
-        vm.prank(seller);
-        vm.expectRevert(IShared.MigrationRequired.selector);
-        registry.sell(migNs, "alpha", 1, winner, 100e6);
 
         // Auction pattern: close name with NOT_FOR_SALE, reserve for seller (auction contract), sell at winning bid!
         vm.startPrank(op);
@@ -541,37 +522,7 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
         assertEq(registry.ownerOf(heldWinId), winner);
 
         // Auction succeeds for closed NOT_FOR_SALE name held for seller: pays winning bid, splits 15/85, locks renewal, emits NameRegistered!
-        {
-            uint256 winningBid = 1000e6;
-            uint256 expectedPirateBefore = registry.pirateOwed();
-            uint256 expectedPayeeBefore = registry.owedBalance(payee);
-            bytes32 auctionKey = registry.nameKeyFor(tldA, "auction1");
-            uint256 expectedTokenId = registry.tokenIdFor(auctionKey, 1);
-            uint64 expectedExpiry = uint64(vm.getBlockTimestamp() + 2 * 365 days);
-
-            vm.expectEmit(true, true, true, true, address(registry));
-            emit NameRegistered(
-                tldA,
-                auctionKey,
-                "auction1",
-                expectedTokenId,
-                1,
-                winner,
-                seller,
-                expectedExpiry,
-                winningBid,
-                RENEWAL_PRICE,
-                winningBid
-            );
-            vm.prank(seller);
-            uint256 auctionTokenId = registry.sell(tldA, "auction1", 2, winner, winningBid);
-            assertEq(auctionTokenId, expectedTokenId);
-            assertEq(registry.ownerOf(auctionTokenId), winner);
-            assertEq(registry.lockedRenewalPrice(auctionTokenId), RENEWAL_PRICE);
-            assertEq(registry.expiresAt(auctionTokenId), expectedExpiry);
-            assertEq(registry.pirateOwed() - expectedPirateBefore, 150e6);
-            assertEq(registry.owedBalance(payee) - expectedPayeeBefore, 850e6);
-        }
+        _assertAuctionSell(tldA, seller, winner, payee, 1000e6);
 
         // Name closed by length tier (8+ visible chars -> NOT_FOR_SALE in tiers[7]) IS allowed through sell!
         // Active and Grace names MUST NEVER be touched by sell; Released name CAN be sold as gen 2!
@@ -584,8 +535,9 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
             vm.expectRevert(IShared.Unavailable.selector);
             registry.sell(tldA, "longname1", 1, stranger, 50e6);
 
-            // Advance into Grace (keep authority valid since 730 days lifetime!).
+            // Advance into Grace and refresh authority so sell refuses strictly because of Grace!
             vm.warp(registry.expiresAt(lengthClosedId) + 1 days);
+            _refresh(tldA, uint64(vm.getBlockTimestamp() + 30 days));
             assertEq(uint8(registry.status(lengthClosedId)), uint8(IShared.Status.Grace));
             vm.prank(seller);
             vm.expectRevert(IShared.Unavailable.selector);
@@ -593,6 +545,7 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
 
             // Advance past Grace into Released -> gen 2 sells cleanly and burns gen 1!
             vm.warp(uint256(registry.expiresAt(lengthClosedId)) + 30 days);
+            _refresh(tldA, uint64(vm.getBlockTimestamp() + 30 days));
             assertEq(uint8(registry.status(lengthClosedId)), uint8(IShared.Status.Released));
             vm.prank(seller);
             uint256 gen2Id = registry.sell(tldA, "longname1", 1, stranger, 25e6);
@@ -602,10 +555,11 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
 
         // Price == 0: zero ERC-20 transfer (works with 0 balance & 0 allowance), counts toward TLD free claim limit!
         {
+            _refresh(tldB, uint64(vm.getBlockTimestamp() + 30 days));
             address coinStore = makeAddr("coin-store-no-usdm");
             vm.prank(op);
             registry.setSeller(tldB, coinStore, true);
-            vm.prank(admin);
+            vm.prank(tldController);
             registry.configurePolicy(tldB, 2, 8);
             assertEq(token.balanceOf(coinStore), 0);
 
@@ -639,7 +593,7 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
         assertTrue(registry.isSeller(id, seller));
 
         // Replacing operator with retireOperatorPolicy = false keeps seller list, disables sales until newOp re-enables.
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(id, newOp, payee, 0, false);
         assertTrue(registry.isSeller(id, seller));
         vm.prank(seller);
@@ -652,7 +606,7 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
         assertEq(registry.ownerOf(keptId), winner);
 
         // Replacing operator with retireOperatorPolicy = true bumps epoch and immediately retires old sellers!
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(id, op, payee, RENEWAL_PRICE, true);
         assertFalse(registry.isSeller(id, seller));
         vm.prank(op);
@@ -701,47 +655,76 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
     }
 
     // ------------------------------------------------------------------
-    // 5. 730-day authority lifetime ceiling + per-TLD 30-day cap still enforced
+    // 5. 30-day authority lifetime ceiling enforced on open and refresh
     // ------------------------------------------------------------------
 
-    function testAuthorityLifetimeUpTo730DaysAndPerTldCap() public {
-        assertEq(registry.MAX_AUTHORITY_LIFETIME(), 730 days);
+    function testAuthorityLifetimeCappedAt30Days() public {
+        assertEq(registry.MAX_AUTHORITY_LIFETIME(), 30 days);
 
-        vm.prank(admin);
-        vm.expectRevert(IShared.InvalidConfiguration.selector);
-        registry.registerNamespace("over730", false, op, payee, 1000, uint64(730 days + 1), RENEWAL_PRICE);
-
-        bytes32 longNs = _namespaceWith("twoyears", false, op, payee, 1000, 730 days, 8);
+        bytes32 overId = registry.namespaceIdFor("over30");
         uint64 nowTs = uint64(vm.getBlockTimestamp());
-        vm.prank(admin);
-        registry.attestNamespace(
-            longNs, keccak256("fixture-hns-authorization"), keccak256("p2"), nowTs, nowTs + 730 days, true, bytes32(0)
-        );
-        assertEq(registry.authority(longNs).validUntil, nowTs + 730 days);
+        IShared.NamespaceAttestation memory badOpen = IShared.NamespaceAttestation({
+            action: IShared.AttestationAction.Open,
+            namespaceId: overId,
+            controller: tldController,
+            authorizationHash: keccak256("over-auth"),
+            evidenceHash: keccak256("over-ev"),
+            observedAt: nowTs,
+            validUntil: nowTs + 30 days + 1,
+            submitBy: nowTs + 600,
+            checkerEpoch: registry.checkerEpoch(),
+            expectedRevision: 0
+        });
+        IShared.OpenConfig memory cfg = IShared.OpenConfig({
+            operator: op,
+            payee: payee,
+            maxPirateFeeBps: 0,
+            royaltyBps: 0,
+            totalClaimLimit: 10,
+            minFreeLabelLength: 8,
+            lengthPrices: _oneTier(NFS, RENEWAL_PRICE),
+            premiumPrices: new IShared.LabelPrice[](0),
+            reservations: new IShared.InitialReservation[](0),
+            enableScope: false,
+            initialScope: IShared.InitialScope({
+                authorization: _authorization(overId, COMMUNITY),
+                submitter: address(0),
+                grantSigner: address(0),
+                totalClaimLimit: 0
+            }),
+            issuanceEnabled: true,
+            salesEnabled: false
+        });
+        bytes[] memory badSigs = _signAttestation1(badOpen);
+        vm.prank(tldController);
+        vm.expectRevert(IShared.InvalidAttestation.selector);
+        registry.openNamespace("over30", badOpen, badSigs, cfg);
 
-        // Refresh up to 730 days succeeds.
-        vm.warp(nowTs + 365 days);
-        IShared.Authority memory a = registry.authority(longNs);
+        bytes32 goodNs = _namespaceWith("thirtyok", tldController, op, payee, 1000, 30 days, 8);
+        assertEq(registry.authority(goodNs).validUntil, nowTs + 30 days);
+
+        // Refresh up to 30 days succeeds; 30 days + 1 fails.
+        vm.warp(nowTs + 15 days);
         uint64 midTs = uint64(vm.getBlockTimestamp());
-        vm.prank(refresher);
-        registry.refreshNamespace(
-            longNs, a.authorizationHash, keccak256("p3"), midTs, midTs + 730 days, a.revision, a.freshnessVersion
-        );
-        assertEq(registry.authority(longNs).validUntil, midTs + 730 days);
+        IShared.Authority memory a = registry.authority(goodNs);
+        IShared.NamespaceAttestation memory overRefresh = IShared.NamespaceAttestation({
+            action: IShared.AttestationAction.Refresh,
+            namespaceId: goodNs,
+            controller: a.controller,
+            authorizationHash: a.authorizationHash,
+            evidenceHash: keccak256("p3-bad"),
+            observedAt: midTs,
+            validUntil: midTs + 30 days + 1,
+            submitBy: midTs + 600,
+            checkerEpoch: registry.checkerEpoch(),
+            expectedRevision: a.revision
+        });
+        bytes[] memory overSigs = _signAttestation1(overRefresh);
+        vm.expectRevert(IShared.InvalidAttestation.selector);
+        registry.refreshNamespace(overRefresh, overSigs);
 
-        // Per-TLD 30-day cap is still strictly enforced when chosen.
-        bytes32 shortNs = _namespaceWith("thirtycap", false, op, payee, 1000, 30 days, 8);
-        vm.prank(admin);
-        vm.expectRevert(IShared.InvalidConfiguration.selector);
-        registry.attestNamespace(
-            shortNs,
-            keccak256("fixture-hns-authorization"),
-            keccak256("p4"),
-            midTs,
-            midTs + 30 days + 1,
-            true,
-            bytes32(0)
-        );
+        _refresh(goodNs, midTs + 30 days);
+        assertEq(registry.authority(goodNs).validUntil, midTs + 30 days);
     }
 
     // ------------------------------------------------------------------
@@ -750,7 +733,7 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
 
     function testGasTableV5() public {
         // Use separate TLDs so each measurement writes a fresh label cleanly.
-        bytes32 claimNs = _namespaceWith("gasclaim", false, op, payee, 1000, 730 days, 1);
+        bytes32 claimNs = _namespaceWith("gasclaim", tldController, op, payee, 1000, 30 days, 1);
         bytes32 buyNs = _setupSalesTld("gasbuy", 1000);
         bytes32 sellNs = _setupSalesTld("gassell", 1000);
         vm.prank(op);
@@ -763,7 +746,7 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
         // Warm namespace counters and recipient/payee slots once so all three rows are apples-to-apples.
         _submit(_claimFor(claimNs, COMMUNITY, "warmup01", holder));
         vm.prank(buyer);
-        registry.register(buyNs, "warmup01", 1, buyer, 10e6, RENEWAL_PRICE, vm.getBlockTimestamp());
+        registry.register(buyNs, "warmup01", 1, buyer, 10e6, RENEWAL_PRICE, 0, vm.getBlockTimestamp());
         vm.prank(seller);
         registry.sell(sellNs, "warmup01", 1, winner, 10e6);
 
@@ -780,7 +763,7 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
 
             vm.prank(buyer);
             uint256 gBuy = gasleft();
-            registry.register(buyNs, labels[i], 1, buyer, 10e6, RENEWAL_PRICE, vm.getBlockTimestamp());
+            registry.register(buyNs, labels[i], 1, buyer, 10e6, RENEWAL_PRICE, 0, vm.getBlockTimestamp());
             gBuy -= gasleft();
 
             vm.prank(seller);
@@ -793,5 +776,51 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
             console2.log("  register gas:     ", gBuy);
             console2.log("  sell gas:         ", gSell);
         }
+    }
+
+    function _assertAuctionSell(bytes32 tldA, address seller_, address winner_, address payee_, uint256 winningBid)
+        private
+    {
+        uint256 expectedPirateBefore = registry.pirateOwed();
+        uint256 expectedPayeeBefore = registry.owedBalance(payee_);
+        bytes32 auctionKey = registry.nameKeyFor(tldA, "auction1");
+        uint256 expectedTokenId = registry.tokenIdFor(auctionKey, 1);
+        uint64 expectedExpiry = uint64(vm.getBlockTimestamp() + 2 * 365 days);
+
+        _expectAuctionRegistered(tldA, auctionKey, expectedTokenId, winner_, seller_, expectedExpiry, winningBid);
+        vm.prank(seller_);
+        uint256 auctionTokenId = registry.sell(tldA, "auction1", 2, winner_, winningBid);
+        assertEq(auctionTokenId, expectedTokenId);
+        assertEq(registry.ownerOf(auctionTokenId), winner_);
+        assertEq(registry.lockedRenewalPrice(auctionTokenId), RENEWAL_PRICE);
+        assertEq(registry.expiresAt(auctionTokenId), expectedExpiry);
+        assertEq(registry.pirateOwed() - expectedPirateBefore, 150e6);
+        assertEq(registry.owedBalance(payee_) - expectedPayeeBefore, 850e6);
+    }
+
+    function _expectAuctionRegistered(
+        bytes32 tldA,
+        bytes32 auctionKey,
+        uint256 expectedTokenId,
+        address winner_,
+        address seller_,
+        uint64 expectedExpiry,
+        uint256 winningBid
+    ) private {
+        vm.expectEmit(true, true, true, true, address(registry));
+        emit NameRegistered(
+            tldA,
+            auctionKey,
+            "auction1",
+            expectedTokenId,
+            1,
+            winner_,
+            seller_,
+            expectedExpiry,
+            winningBid,
+            RENEWAL_PRICE,
+            0,
+            winningBid
+        );
     }
 }

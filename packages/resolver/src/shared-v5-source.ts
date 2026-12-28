@@ -21,7 +21,7 @@ export interface SharedRegistrySourceV5 {
   registry: Address;
   runtimeCodeHash: Hex;
   deployment: { blockNumber: string; blockHash: Hex; transactionHash: Hex };
-  constructor: { admin: Address; paymentToken: Address; treasury: Address };
+  constructor: { admin: Address; paymentToken: Address; treasury: Address; checkers: Address[]; threshold: number };
 }
 
 export interface SharedV5SourceOptions {
@@ -73,14 +73,21 @@ export function parseSharedRegistrySourceV5(value: unknown): SharedRegistrySourc
   const blockNumber = deployment.blockNumber;
   requireShared(typeof blockNumber === 'string' && /^(0|[1-9][0-9]{0,19})(?![\s\S])/.test(blockNumber)
     && BigInt(blockNumber) <= 0xffffffffffffffffn, 'source_invalid', 'invalid deployment block');
-  const constructor = fields(row.constructor, ['admin', 'paymentToken', 'treasury']);
+  const constructor = fields(row.constructor, ['admin', 'paymentToken', 'treasury', 'checkers', 'threshold']);
+  requireShared(Array.isArray(constructor.checkers) && constructor.checkers.length > 0 && constructor.checkers.length <= 32,
+    'source_invalid', 'invalid V5 initial checkers');
+  const checkers = constructor.checkers.map(address);
+  requireShared(new Set(checkers).size === checkers.length, 'source_invalid', 'duplicate V5 initial checker');
+  requireShared(typeof constructor.threshold === 'number' && Number.isSafeInteger(constructor.threshold)
+    && constructor.threshold >= 1 && constructor.threshold <= checkers.length,
+    'source_invalid', 'invalid V5 checker threshold');
   return {
     schema: row.schema, protocolVersion: 5, sourceCommit: row.sourceCommit, sourceSha256, abiSha256,
     chainId: row.chainId, registry: address(row.registry), runtimeCodeHash: digest(row.runtimeCodeHash),
     deployment: { blockNumber, blockHash: digest(deployment.blockHash), transactionHash: digest(deployment.transactionHash) },
     constructor: {
       admin: address(constructor.admin), paymentToken: address(constructor.paymentToken),
-      treasury: address(constructor.treasury),
+      treasury: address(constructor.treasury), checkers, threshold: constructor.threshold,
     },
   };
 }
@@ -123,6 +130,7 @@ function verifyRuntime(code: Hex, source: SharedRegistrySourceV5) {
 export async function verifySharedSourceV5(options: SharedV5SourceOptions) {
   const source = parseSharedRegistrySourceV5(options.source);
   Object.freeze(source.deployment);
+  Object.freeze(source.constructor.checkers);
   Object.freeze(source.constructor);
   Object.freeze(source);
   const selectionSha256 = sha(JSON.stringify(source));
@@ -135,7 +143,13 @@ export async function verifySharedSourceV5(options: SharedV5SourceOptions) {
     'source_mismatch', 'compiled V5 creation code differs');
   const calldata = encodeDeployData({
     abi, bytecode: initCode,
-    args: [source.constructor.admin, source.constructor.paymentToken, source.constructor.treasury],
+    args: [
+      source.constructor.admin,
+      source.constructor.paymentToken,
+      source.constructor.treasury,
+      source.constructor.checkers,
+      source.constructor.threshold,
+    ],
   });
   const maxAge = options.maxAgeSeconds;
   requireShared(Number.isSafeInteger(maxAge) && maxAge > 0 && maxAge <= 5400,

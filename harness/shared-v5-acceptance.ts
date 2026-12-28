@@ -2,8 +2,8 @@
 // Spawns an ephemeral Anvil configured with MegaETH's 524,288-byte runtime
 // code-size limit, deploys the real compiled V5 bytecode, and verifies:
 //   - Bytecode/immutable template verification and MegaETH size ceilings
-//   - Plain & emoji free claims, visible-length pricing, emoji & Cyrillic TLDs
-//   - Seller door (auction + zero-price community-coin sale) and 730-day authority
+//   - Permissionless 2-of-3 checker-attested 1-tx TLD opening, 30-day refresh, ERC-2981 royalty, and operator gifts
+//   - Plain & emoji free claims, visible-length pricing, emoji & Cyrillic TLDs, seller door
 //   - Valid JSON and strict XML well-formedness on rendered tokenURI metadata
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -25,14 +25,14 @@ import {
 } from '../packages/resolver/src/shared-v5-read.ts';
 import { sharedSourceSha256V5, verifySharedSourceV5 } from '../packages/resolver/src/shared-v5-source.ts';
 import {
-  claimTypedDataV5, launchDefaultAnnualRenewalPrice, prepareSharedClaimV5, type ScopeAuthorizationV5,
+  attestationTypedDataV5, claimTypedDataV5, launchDefaultAnnualRenewalPrice, prepareSharedClaimV5,
+  type NamespaceAttestationV5, type ScopeAuthorizationV5,
 } from '../packages/sdk/src/shared-names-v5.ts';
 import { reconcileSharedClaimV5 } from '../packages/sdk/src/shared-v5-receipts.ts';
 
 const ROOT = new URL('../', import.meta.url);
 const MNEMONIC = 'test test test test test test test test test test test junk';
 const NFS = (1n << 256n) - 1n;
-const ZERO_DIGEST = ('0x' + '0'.repeat(64)) as Hex;
 
 function assertEip1559(raw: Hex): asserts raw is `0x02${string}` {
   assert.ok(raw.startsWith('0x02'), 'expected EIP-1559 serialized transaction');
@@ -55,6 +55,7 @@ async function startEphemeralAnvil(port: number): Promise<ChildProcess> {
   const anvilBin = process.env.ANVIL_BIN ?? `${process.env.HOME}/.foundry/bin/anvil`;
   const child = spawn(anvilBin, [
     '--port', String(port),
+    '--accounts', '15',
     '--slots-in-an-epoch', '1',
     '--code-size-limit', '524288',
     '--silent',
@@ -138,11 +139,16 @@ async function main() {
       rpcUrls: { default: { http: [rpcUrl] } },
     });
     const testClient = createTestClient({ chain, mode: 'anvil', transport: http(rpcUrl) });
-    const accounts = Array.from({ length: 10 }, (_, addressIndex) => mnemonicToAccount(MNEMONIC, { addressIndex }));
+    const accounts = Array.from({ length: 13 }, (_, addressIndex) => mnemonicToAccount(MNEMONIC, { addressIndex }));
     const [
-      admin, refresher, treasury, grantSigner, submitter,
+      admin, checker1, treasury, grantSigner, submitter,
       memberA, communityOperator, communityPayee, buyer, seller,
+      checker2, checker3, communityController,
     ] = accounts;
+    const checkerAccounts = [checker1, checker2, checker3].sort((a, b) =>
+      BigInt(a.address) < BigInt(b.address) ? -1 : 1,
+    );
+    const initialCheckers = checkerAccounts.map(c => c.address);
     const wallet = (index: number) => createWalletClient({ chain, account: accounts[index], transport: http(rpcUrl) });
 
     const loadArtifact = (name: string) => JSON.parse(readFileSync(
@@ -163,7 +169,7 @@ async function main() {
 
     const usdcReceipt = await deploy(mockUsdc, []);
     const paymentToken = usdcReceipt.contractAddress!;
-    const v5Receipt = await deploy(v5Artifact, [admin.address, paymentToken, treasury.address]);
+    const v5Receipt = await deploy(v5Artifact, [admin.address, paymentToken, treasury.address, initialCheckers, 2]);
     const registry = v5Receipt.contractAddress!;
     await settle();
 
@@ -189,7 +195,13 @@ async function main() {
         blockHash: v5Receipt.blockHash,
         transactionHash: v5Receipt.transactionHash,
       },
-      constructor: { admin: admin.address, paymentToken, treasury: treasury.address },
+      constructor: {
+        admin: admin.address,
+        paymentToken,
+        treasury: treasury.address,
+        checkers: initialCheckers,
+        threshold: 2,
+      },
     };
     const expectedSourceSha256 = sharedSourceSha256V5(source);
     const currentNow = async () => (await publicClient.getBlock()).timestamp;
@@ -220,7 +232,15 @@ async function main() {
       return receipt;
     };
 
-    await writeReg(0, 'setRefresher', [refresher.address]);
+    const signAttestation = async (att: NamespaceAttestationV5) => {
+      const checked = await verifySharedSourceV5(await sourceOptions());
+      const typed = attestationTypedDataV5(v5Artifact.abi, checked.preparationSource, att);
+      const sigs: Hex[] = [];
+      for (const c of checkerAccounts.slice(0, 2)) {
+        sigs.push(await c.signTypedData(typed));
+      }
+      return sigs;
+    };
 
     const waveTld = 'xn--qg8h';
     const cyrillicTld = 'xn--80ak6aa92e';
@@ -232,53 +252,108 @@ async function main() {
     const renewalPrice = launchDefaultAnnualRenewalPrice(6);
     const now0 = await currentNow();
 
-    // Admit emoji TLD (xn--qg8h) with 730-day authority lifetime!
-    await writeReg(0, 'registerNamespace', [
-      waveTld, false, communityOperator.address, communityPayee.address, 1500, 730n * 86400n, renewalPrice,
-    ]);
-    await writeReg(0, 'attestNamespace', [
-      waveNs, waveAuthHash, keccak256(stringToHex('wave-ev-1')), now0, now0 + 730n * 86400n, true, ZERO_DIGEST,
-    ]);
-    await writeReg(0, 'configurePolicy', [waveNs, 100n, 8]);
+    // Open emoji TLD (xn--qg8h) permissionlessly in ONE transaction with 2-of-3 checkers, 30-day window, 5% royalty,
+    // 8 paired tiers, blocked club name, and initial free-claim scope!
     const waveScopeAuth: ScopeAuthorizationV5 = {
       namespaceId: waveNs, communityId, installationId: keccak256(stringToHex('inst-wave')),
-      controller: communityOperator.address, namespaceAuthorizationHash: waveAuthHash,
+      controller: communityController.address, namespaceAuthorizationHash: waveAuthHash,
       namespaceAuthorizationRevision: 1n, evidenceHash: keccak256(stringToHex('wave-scope-ev')),
     };
-    await writeReg(0, 'authorizeScope', [waveScopeAuth, submitter.address, grantSigner.address, 50n, 0n]);
+    const waveOpenAtt: NamespaceAttestationV5 = {
+      action: 1,
+      namespaceId: waveNs,
+      controller: communityController.address,
+      authorizationHash: waveAuthHash,
+      evidenceHash: keccak256(stringToHex('wave-ev-1')),
+      observedAt: now0,
+      validUntil: now0 + 30n * 86400n,
+      submitBy: now0 + 1800n,
+      checkerEpoch: 1n,
+      expectedRevision: 0n,
+    };
+    await writeReg(12, 'openNamespace', [
+      waveTld,
+      waveOpenAtt,
+      await signAttestation(waveOpenAtt),
+      {
+        operator: communityOperator.address,
+        payee: communityPayee.address,
+        maxPirateFeeBps: 0,
+        royaltyBps: 500,
+        totalClaimLimit: 100n,
+        minFreeLabelLength: 8,
+        lengthPrices: [
+          { primaryPrice: 500_000_000n, annualRenewalPrice: 50_000_000n },
+          { primaryPrice: 200_000_000n, annualRenewalPrice: 25_000_000n },
+          { primaryPrice: 100_000_000n, annualRenewalPrice: 10_000_000n },
+          { primaryPrice: 50_000_000n, annualRenewalPrice: 5_000_000n },
+          { primaryPrice: 25_000_000n, annualRenewalPrice: 2_000_000n },
+          { primaryPrice: 15_000_000n, annualRenewalPrice: 1_000_000n },
+          { primaryPrice: 10_000_000n, annualRenewalPrice: 500_000n },
+          { primaryPrice: NFS, annualRenewalPrice: renewalPrice },
+        ],
+        premiumPrices: [
+          { label: 'club', primaryPrice: NFS, annualRenewalPrice: 75_000_000n },
+          { label: 'vipgift', primaryPrice: NFS, annualRenewalPrice: 12_000_000n },
+        ],
+        reservations: [{ label: 'club', claimant: seller.address }],
+        enableScope: true,
+        initialScope: {
+          authorization: waveScopeAuth,
+          submitter: submitter.address,
+          grantSigner: grantSigner.address,
+          totalClaimLimit: 50n,
+        },
+        issuanceEnabled: true,
+        salesEnabled: true,
+      },
+    ]);
 
-    // Admit Cyrillic TLD (xn--80ak6aa92e) with 730-day authority lifetime!
-    await writeReg(0, 'registerNamespace', [
-      cyrillicTld, false, communityOperator.address, communityPayee.address, 1000, 730n * 86400n, renewalPrice,
-    ]);
-    await writeReg(0, 'attestNamespace', [
-      cyrillicNs, cyrillicAuthHash, keccak256(stringToHex('cyr-ev-1')), now0, now0 + 730n * 86400n, true, ZERO_DIGEST,
-    ]);
-    await writeReg(0, 'configurePolicy', [cyrillicNs, 100n, 8]);
+    // Open Cyrillic TLD (xn--80ak6aa92e) permissionlessly in ONE transaction!
     const cyrScopeAuth: ScopeAuthorizationV5 = {
       namespaceId: cyrillicNs, communityId, installationId: keccak256(stringToHex('inst-cyr')),
-      controller: communityOperator.address, namespaceAuthorizationHash: cyrillicAuthHash,
+      controller: communityController.address, namespaceAuthorizationHash: cyrillicAuthHash,
       namespaceAuthorizationRevision: 1n, evidenceHash: keccak256(stringToHex('cyr-scope-ev')),
     };
-    await writeReg(0, 'authorizeScope', [cyrScopeAuth, submitter.address, grantSigner.address, 50n, 0n]);
+    const cyrOpenAtt: NamespaceAttestationV5 = {
+      action: 1,
+      namespaceId: cyrillicNs,
+      controller: communityController.address,
+      authorizationHash: cyrillicAuthHash,
+      evidenceHash: keccak256(stringToHex('cyr-ev-1')),
+      observedAt: now0,
+      validUntil: now0 + 30n * 86400n,
+      submitBy: now0 + 1800n,
+      checkerEpoch: 1n,
+      expectedRevision: 0n,
+    };
+    await writeReg(12, 'openNamespace', [
+      cyrillicTld,
+      cyrOpenAtt,
+      await signAttestation(cyrOpenAtt),
+      {
+        operator: communityOperator.address,
+        payee: communityPayee.address,
+        maxPirateFeeBps: 0,
+        royaltyBps: 0,
+        totalClaimLimit: 100n,
+        minFreeLabelLength: 8,
+        lengthPrices: [{ primaryPrice: NFS, annualRenewalPrice: renewalPrice }],
+        premiumPrices: [],
+        reservations: [],
+        enableScope: true,
+        initialScope: {
+          authorization: cyrScopeAuth,
+          submitter: submitter.address,
+          grantSigner: grantSigner.address,
+          totalClaimLimit: 50n,
+        },
+        issuanceEnabled: true,
+        salesEnabled: false,
+      },
+    ]);
 
-    // Operator sets 8-tier length pricing (with per-length renewal prices), enables sales, closes auctioned name, holds for seller, allows seller.
-    await writeReg(6, 'setLengthPrices', [waveNs, [
-      { primaryPrice: 500_000_000n, annualRenewalPrice: 50_000_000n },
-      { primaryPrice: 200_000_000n, annualRenewalPrice: 25_000_000n },
-      { primaryPrice: 100_000_000n, annualRenewalPrice: 10_000_000n },
-      { primaryPrice: 50_000_000n, annualRenewalPrice: 5_000_000n },
-      { primaryPrice: 25_000_000n, annualRenewalPrice: 2_000_000n },
-      { primaryPrice: 15_000_000n, annualRenewalPrice: 1_000_000n },
-      { primaryPrice: 10_000_000n, annualRenewalPrice: 500_000n },
-      { primaryPrice: NFS, annualRenewalPrice: renewalPrice },
-    ]]);
-    await writeReg(6, 'setPremiumPrices', [waveNs, [
-      { label: 'club', primaryPrice: NFS, annualRenewalPrice: 75_000_000n },
-    ]]);
-    await writeReg(6, 'setReservations', [waveNs, ['club'], [seller.address]]);
     await writeReg(6, 'setSeller', [waveNs, seller.address, true]);
-    await writeReg(6, 'setSalesEnabled', [waveNs, true]);
     await writeUsdc(0, 'mint', [buyer.address, 2_000_000_000n]);
     await writeUsdc(0, 'mint', [seller.address, 2_000_000_000n]);
     await writeUsdc(8, 'approve', [registry, 2_000_000_000n]);
@@ -322,16 +397,21 @@ async function main() {
     const longestEmojiToken = await claimAndVerify(waveTld, waveScopeAuth, waveAuthHash, 'xn--1-2sn79w2xa4388nla07qpdx1dncvem88f85a00gzshxprzhai6gta8d13c', 'req-longest');
     const cyrillicToken = await claimAndVerify(cyrillicTld, cyrScopeAuth, cyrillicAuthHash, 'nightowl', 'req-cyr');
 
-    // Public register() buys 1-emoji name (xn--qg8h) at 1-letter tier (500e6 primary, 50e6 renewal);
-    // seller sells auctioned closed name (club -> 75e6 renewal) and coin-store name (abc -> 10e6 renewal, price=0).
-    await writeReg(8, 'register', [waveNs, 'xn--qg8h', 1, buyer.address, 500_000_000n, 50_000_000n, now0 + 3600n]);
+    // Public register() buys 1-emoji name (xn--qg8h) with maxRoyaltyBps=500;
+    // seller sells auctioned closed name (club -> 75e6 renewal) and coin-store name (abc -> 10e6 renewal, price=0);
+    // operator directly gifts blocked NOT_FOR_SALE name (vipgift -> 12e6 renewal, 5% royalty).
+    await writeReg(8, 'register', [waveNs, 'xn--qg8h', 1, buyer.address, 500_000_000n, 50_000_000n, 500, now0 + 3600n]);
     await writeReg(9, 'sell', [waveNs, 'club', 2, buyer.address, 1_000_000_000n]);
     await writeReg(9, 'sell', [waveNs, 'abc', 1, buyer.address, 0n]);
+    await writeReg(6, 'gift', [waveNs, 'vipgift', memberA.address]);
     const [clubTokenId] = await publicClient.readContract({
       address: registry, abi: v5Artifact.abi, functionName: 'currentToken', args: [waveNs, 'club'],
     }) as [bigint, bigint, number];
     const [abcTokenId] = await publicClient.readContract({
       address: registry, abi: v5Artifact.abi, functionName: 'currentToken', args: [waveNs, 'abc'],
+    }) as [bigint, bigint, number];
+    const [giftTokenId] = await publicClient.readContract({
+      address: registry, abi: v5Artifact.abi, functionName: 'currentToken', args: [waveNs, 'vipgift'],
     }) as [bigint, bigint, number];
     assert.equal(
       await publicClient.readContract({ address: registry, abi: v5Artifact.abi, functionName: 'lockedRenewalPrice', args: [clubTokenId] }),
@@ -341,6 +421,15 @@ async function main() {
       await publicClient.readContract({ address: registry, abi: v5Artifact.abi, functionName: 'lockedRenewalPrice', args: [abcTokenId] }),
       10_000_000n,
     );
+    assert.equal(
+      await publicClient.readContract({ address: registry, abi: v5Artifact.abi, functionName: 'lockedRenewalPrice', args: [giftTokenId] }),
+      12_000_000n,
+    );
+    const [royaltyRecv, royaltyAmt] = await publicClient.readContract({
+      address: registry, abi: v5Artifact.abi, functionName: 'royaltyInfo', args: [giftTokenId, 10_000n],
+    }) as [Hex, bigint];
+    assert.equal(royaltyRecv.toLowerCase(), communityPayee.address.toLowerCase());
+    assert.equal(royaltyAmt, 500n);
 
     // Set DNS A record on emoji name and resolve through resolveSharedNameV5!
     await writeReg(5, 'setRecord', [eightEmojiToken, dnsKey('', RRTYPE.A), encodeRRset({ ttl: 300, rdatas: [encodeA('203.0.113.42')] })]);
@@ -370,9 +459,10 @@ async function main() {
       runtimeBytes: liveRuntimeBytes,
       completeInitCodeBytes: sharedRegistryV5Sizes.completeInitCodeBytes,
       checks: [
-        'verifySharedSourceV5', 'emoji_tld_730d_authority', 'cyrillic_tld_display_fallback',
-        'emoji_free_claim_and_reconcile', 'longest_63b_emoji_claim', 'public_register_1_emoji',
-        'seller_door_auction_and_zero_price', 'resolveSharedNameV5_emoji', 'tokenURI_json_and_strict_xml',
+        'verifySharedSourceV5', 'permissionless_2of3_openNamespace', 'emoji_tld_30d_authority',
+        'cyrillic_tld_display_fallback', 'emoji_free_claim_and_reconcile', 'longest_63b_emoji_claim',
+        'public_register_1_emoji_with_royalty_cap', 'seller_door_auction_and_zero_price',
+        'operator_gift_blocked_name_and_erc2981', 'resolveSharedNameV5_emoji', 'tokenURI_json_and_strict_xml',
       ],
     }, null, 2));
   } finally {

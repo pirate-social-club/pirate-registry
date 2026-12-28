@@ -29,7 +29,7 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         bytes32 indexed namespaceId,
         address indexed newOperator,
         address indexed newPayee,
-        uint256 annualRenewalPrice,
+        uint256 resetAnnualRenewalPrice,
         bool retiredOperatorPolicy,
         uint64 overrideEpoch,
         uint64 policyRevision
@@ -39,7 +39,7 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
 
     function setUp() public override {
         super.setUp();
-        cns = _namespaceWith("handover", false, op, payee, 1500, 30 days, 8);
+        cns = _namespaceWith("handover", tldController, op, payee, 1500, 30 days, 8);
         token.mint(buyer, 1000e6);
         vm.prank(buyer);
         token.approve(address(registry), type(uint256).max);
@@ -78,7 +78,7 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
 
     function _buy(string memory label, uint256 maxCost) private returns (uint256) {
         vm.prank(buyer);
-        return registry.register(cns, label, 1, buyer, maxCost, type(uint256).max, vm.getBlockTimestamp());
+        return registry.register(cns, label, 1, buyer, maxCost, type(uint256).max, 0, vm.getBlockTimestamp());
     }
 
     // ------------------------------------------------------------------
@@ -194,10 +194,13 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         registry.cancelNamespaceOperatorProposal(cns);
     }
 
-    function testAdminCanCancelPendingHandoverWithoutChangingOperator() public {
+    function testControllerCanCancelPendingHandoverWithoutChangingOperator() public {
         vm.prank(op);
         registry.proposeNamespaceOperator(cns, newOp);
         vm.prank(admin);
+        vm.expectRevert(IShared.Unauthorized.selector);
+        registry.cancelNamespaceOperatorProposal(cns);
+        vm.prank(tldController);
         registry.cancelNamespaceOperatorProposal(cns);
         assertEq(registry.pendingNamespaceOperator(cns), address(0));
         assertEq(registry.saleConfig(cns).operator, op);
@@ -225,12 +228,12 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.proposeNamespaceOperator(cns, stranger);
 
-        // Admin does not hold the operator slot, so it cannot propose; it uses setNamespaceOperator.
+        // Admin and controller do not hold the operator slot, so neither can propose; controller uses setNamespaceOperator.
         vm.prank(admin);
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.proposeNamespaceOperator(cns, newOp);
 
-        vm.prank(refresher);
+        vm.prank(tldController);
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.proposeNamespaceOperator(cns, newOp);
 
@@ -286,7 +289,7 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         vm.prank(newOp);
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.cancelNamespaceOperatorProposal(cns);
-        vm.prank(refresher);
+        vm.prank(admin);
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.cancelNamespaceOperatorProposal(cns);
         assertEq(registry.pendingNamespaceOperator(cns), newOp);
@@ -300,18 +303,18 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         vm.prank(newOp);
         vm.expectRevert(IShared.NamespaceUnknown.selector);
         registry.acceptNamespaceOperator(unknown);
-        vm.prank(admin);
+        vm.prank(tldController);
         vm.expectRevert(IShared.NamespaceUnknown.selector);
         registry.cancelNamespaceOperatorProposal(unknown);
         vm.expectRevert(IShared.NamespaceUnknown.selector);
         registry.pendingNamespaceOperator(unknown);
-        vm.prank(admin);
+        vm.prank(tldController);
         vm.expectRevert(IShared.NamespaceUnknown.selector);
         registry.setNamespaceOperator(unknown, newOp, replacementPayee, RENEWAL_PRICE, true);
     }
 
     function testHandoverIsScopedToItsNamespace() public {
-        bytes32 other = _namespaceWith("handoverb", false, otherNewOp, payee, 1500, 30 days, 8);
+        bytes32 other = _namespaceWith("handoverb", tldController, otherNewOp, payee, 1500, 30 days, 8);
         vm.prank(op);
         registry.proposeNamespaceOperator(cns, newOp);
         assertEq(registry.pendingNamespaceOperator(other), address(0));
@@ -328,25 +331,35 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
     }
 
     // ------------------------------------------------------------------
-    // Pending handover cleared by rebind and admin override
+    // Pending handover cleared by rebind and controller override
     // ------------------------------------------------------------------
 
     function testRebindClearsPendingHandover() public {
         vm.prank(op);
         registry.proposeNamespaceOperator(cns, newOp);
 
+        address newController = makeAddr("new-tld-controller");
+        vm.warp(vm.getBlockTimestamp() + 1);
+        uint64 now_ = uint64(vm.getBlockTimestamp());
+        IShared.Authority memory a = registry.authority(cns);
+        IShared.NamespaceAttestation memory att = IShared.NamespaceAttestation({
+            action: IShared.AttestationAction.Rebind,
+            namespaceId: cns,
+            controller: newController,
+            authorizationHash: keccak256("new-tld-owner-epoch"),
+            evidenceHash: keccak256("proof-2"),
+            observedAt: now_,
+            validUntil: now_ + 30 days,
+            submitBy: now_ + 600,
+            checkerEpoch: registry.checkerEpoch(),
+            expectedRevision: a.revision
+        });
+        bytes[] memory sigs = _signAttestation1(att);
+
         vm.expectEmit(true, true, false, true, address(registry));
         emit NamespaceOperatorProposalCleared(cns, newOp);
-        vm.prank(admin);
-        registry.rebindNamespace(
-            cns,
-            keccak256("new-tld-owner-epoch"),
-            keccak256("proof-2"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 30 days),
-            true,
-            replacementPayee
-        );
+        vm.prank(newController);
+        registry.rebindNamespace(att, sigs, address(0), replacementPayee, RENEWAL_PRICE);
 
         assertEq(registry.pendingNamespaceOperator(cns), address(0));
         assertEq(registry.saleConfig(cns).operator, address(0));
@@ -355,8 +368,8 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         registry.acceptNamespaceOperator(cns);
         assertEq(registry.saleConfig(cns).operator, address(0));
 
-        // The cleared proposal also cannot be revived once admin installs a fresh operator.
-        vm.prank(admin);
+        // The cleared proposal also cannot be revived once the new controller installs a fresh operator.
+        vm.prank(newController);
         registry.setNamespaceOperator(cns, otherNewOp, replacementPayee, RENEWAL_PRICE, true);
         vm.prank(newOp);
         vm.expectRevert(IShared.Unauthorized.selector);
@@ -364,13 +377,13 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         assertEq(registry.saleConfig(cns).operator, otherNewOp);
     }
 
-    function testAdminOverrideClearsPendingHandover() public {
+    function testControllerOverrideClearsPendingHandover() public {
         vm.prank(op);
         registry.proposeNamespaceOperator(cns, newOp);
 
         vm.expectEmit(true, true, false, true, address(registry));
         emit NamespaceOperatorProposalCleared(cns, newOp);
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, otherNewOp, replacementPayee, RENEWAL_PRICE, true);
 
         assertEq(registry.pendingNamespaceOperator(cns), address(0));
@@ -381,10 +394,10 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         assertEq(registry.saleConfig(cns).operator, otherNewOp);
     }
 
-    function testAdminClearOperatorToZeroClearsPendingAndRemovesAllOperatorPower() public {
+    function testControllerClearOperatorToZeroClearsPendingAndRemovesAllOperatorPower() public {
         vm.prank(op);
         registry.proposeNamespaceOperator(cns, newOp);
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, address(0), replacementPayee, RENEWAL_PRICE, true);
         assertEq(registry.pendingNamespaceOperator(cns), address(0));
         assertEq(registry.saleConfig(cns).operator, address(0));
@@ -420,7 +433,7 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         uint64 revBefore = registry.policy(cns).revision;
         vm.expectEmit(true, true, true, true, address(registry));
         emit NamespaceOperatorReplaced(cns, newOp, replacementPayee, RENEWAL_PRICE, true, 1, revBefore + 1);
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, newOp, replacementPayee, RENEWAL_PRICE, true);
 
         IShared.SaleConfig memory sc = registry.saleConfig(cns);
@@ -452,7 +465,7 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         registry.setSalesEnabled(cns, true);
         vm.prank(buyer);
         vm.expectRevert(IShared.SalesDisabled.selector);
-        registry.register(cns, "plainname", 1, buyer, 1, type(uint256).max, vm.getBlockTimestamp());
+        registry.register(cns, "plainname", 1, buyer, 1, type(uint256).max, 0, vm.getBlockTimestamp());
         assertEq(registry.owedBalance(attackerPayee), 0);
 
         // Even once the new operator turns sales on, nothing from the old operator's price book applies.
@@ -460,10 +473,10 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         registry.setSalesEnabled(cns, true);
         vm.prank(buyer);
         vm.expectRevert(IShared.NotForSale.selector);
-        registry.register(cns, "plainname", 1, buyer, 1, type(uint256).max, vm.getBlockTimestamp());
+        registry.register(cns, "plainname", 1, buyer, 1, type(uint256).max, 0, vm.getBlockTimestamp());
         vm.prank(buyer);
         vm.expectRevert(IShared.NotForSale.selector);
-        registry.register(cns, "premiumone", 1, buyer, 1, type(uint256).max, vm.getBlockTimestamp());
+        registry.register(cns, "premiumone", 1, buyer, 1, type(uint256).max, 0, vm.getBlockTimestamp());
         assertEq(registry.owedBalance(attackerPayee), 0);
         // The reservation held for the old operator's address no longer blocks a buyer.
         vm.prank(newOp);
@@ -482,10 +495,10 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         _expectSubmit(abi.encodeWithSelector(IShared.Reserved.selector, stranger), _claim(cns, "heldlabel1"));
         _expectSubmit(IShared.NotFree.selector, _claim(cns, "blockedone"));
 
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, newOp, replacementPayee, RENEWAL_PRICE, true);
 
-        // Both labels are claimable again and lock the admin-chosen renewal price.
+        // Both labels are claimable again and lock the controller-chosen renewal price.
         uint256 id1 = _issue("heldlabel1");
         uint256 id2 = _issue("blockedone");
         assertEq(registry.ownerOf(id1), holder);
@@ -497,7 +510,7 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
     function testNewOperatorOverridesAfterSwapUseTheNewEpochAndAreIndependent() public {
         vm.prank(op);
         registry.setPremiumPrices(cns, _onePrem("oldpremium", 7e6, 3e6));
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, newOp, replacementPayee, RENEWAL_PRICE, true);
 
         vm.startPrank(newOp);
@@ -530,7 +543,7 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         uint256 id = _buy("plainname", 100e6);
         assertEq(registry.owedBalance(payee), 85e6);
 
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, newOp, replacementPayee, 250_000, true);
 
         // Credits already earned remain withdrawable by their payee.
@@ -545,8 +558,8 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         assertEq(registry.owedBalance(replacementPayee), 85_000);
     }
 
-    function testAdminSwapInvalidArgumentsAreRefused() public {
-        vm.startPrank(admin);
+    function testControllerSwapInvalidArgumentsAreRefused() public {
+        vm.startPrank(tldController);
         vm.expectRevert(IShared.InvalidConfiguration.selector);
         registry.setNamespaceOperator(cns, newOp, address(0), RENEWAL_PRICE, true);
         vm.expectRevert(IShared.InvalidConfiguration.selector);
@@ -557,28 +570,28 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         assertEq(registry.saleConfig(cns).operator, op);
     }
 
-    function testOnlyAdminCanReplaceOperator() public {
+    function testOnlyControllerCanReplaceOperator() public {
         vm.prank(op);
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.setNamespaceOperator(cns, newOp, replacementPayee, RENEWAL_PRICE, true);
         vm.prank(stranger);
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.setNamespaceOperator(cns, stranger, stranger, 0, true);
-        vm.prank(refresher);
+        vm.prank(admin);
         vm.expectRevert(IShared.Unauthorized.selector);
-        registry.setNamespaceOperator(cns, refresher, refresher, 0, true);
+        registry.setNamespaceOperator(cns, admin, admin, 0, true);
         assertEq(registry.saleConfig(cns).operator, op);
     }
 
     function testSwapInOneNamespaceDoesNotTouchAnotherNamespace() public {
-        bytes32 other = _namespaceWith("handoverb", false, otherNewOp, payee, 1500, 30 days, 8);
+        bytes32 other = _namespaceWith("handoverb", tldController, otherNewOp, payee, 1500, 30 days, 8);
         vm.startPrank(otherNewOp);
         registry.setLengthPrices(other, _oneTier(11e6, 2e6));
         registry.setPremiumPrices(other, _onePrem("plainname", 13e6, 4e6));
         registry.setSalesEnabled(other, true);
         vm.stopPrank();
 
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, newOp, replacementPayee, RENEWAL_PRICE, true);
 
         assertTrue(registry.saleConfig(other).salesEnabled);
@@ -590,10 +603,10 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         assertEq(registry.lengthPrices(other)[0].annualRenewalPrice, 2e6);
     }
 
-    function testAdminCanReplaceOperatorRepeatedlyAndEpochAdvancesEachTime() public {
+    function testControllerCanReplaceOperatorRepeatedlyAndEpochAdvancesEachTime() public {
         vm.prank(op);
         registry.setReservations(cns, _one("firstreserved"), _oneA(stranger));
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, newOp, replacementPayee, RENEWAL_PRICE, true);
         vm.prank(newOp);
         registry.setReservations(cns, _one("secondreserved"), _oneA(stranger));
@@ -602,14 +615,14 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         uint64 nextRevision = registry.policy(cns).revision + 1;
         vm.expectEmit(true, true, true, true, address(registry));
         emit NamespaceOperatorReplaced(cns, otherNewOp, replacementPayee, RENEWAL_PRICE, true, 2, nextRevision);
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, otherNewOp, replacementPayee, RENEWAL_PRICE, true);
         assertEq(registry.reservedFor(cns, "secondreserved"), address(0));
         assertEq(registry.reservedFor(cns, "firstreserved"), address(0));
     }
 
-    function testVoluntaryRotationAfterAdminSwapStillWorks() public {
-        vm.prank(admin);
+    function testVoluntaryRotationAfterControllerSwapStillWorks() public {
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, newOp, replacementPayee, RENEWAL_PRICE, true);
         vm.prank(newOp);
         registry.proposeNamespaceOperator(cns, otherNewOp);
@@ -619,10 +632,10 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
     }
 
     // ------------------------------------------------------------------
-    // Admin swap with retireOperatorPolicy = false (lost-key recovery)
+    // Controller swap with retireOperatorPolicy = false (lost-key recovery)
     // ------------------------------------------------------------------
 
-    function testAdminSwapKeepPolicyResetsPayeeAndSalesButKeepsFullPriceBookAndRejectsNonzeroReset() public {
+    function testControllerSwapKeepPolicyResetsPayeeAndSalesButKeepsFullPriceBookAndRejectsNonzeroReset() public {
         vm.startPrank(op);
         registry.setNamespacePayee(cns, attackerPayee);
         registry.setLengthPrices(cns, _oneTier(100e6, 250_000));
@@ -633,18 +646,18 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         vm.stopPrank();
 
         // When retireOperatorPolicy is false, passing a nonzero reset renewal price is refused.
-        vm.prank(admin);
+        vm.prank(tldController);
         vm.expectRevert(IShared.InvalidConfiguration.selector);
         registry.setNamespaceOperator(cns, newOp, replacementPayee, RENEWAL_PRICE, false);
 
         uint64 revBefore = registry.policy(cns).revision;
         vm.expectEmit(true, true, false, true, address(registry));
         emit NamespaceOperatorProposalCleared(cns, otherNewOp);
-        vm.expectEmit(true, true, true, true, address(registry));
-        emit NamespaceOperatorReplaced(cns, newOp, replacementPayee, 0, false, 0, revBefore + 1);
         vm.expectEmit(true, false, false, true, address(registry));
         emit SalesEnabledSet(cns, false, revBefore + 1);
-        vm.prank(admin);
+        vm.expectEmit(true, true, true, true, address(registry));
+        emit NamespaceOperatorReplaced(cns, newOp, replacementPayee, 0, false, 0, revBefore + 1);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, newOp, replacementPayee, 0, false);
 
         IShared.SaleConfig memory sc = registry.saleConfig(cns);
@@ -672,7 +685,7 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         registry.setSalesEnabled(cns, true);
         vm.prank(buyer);
         vm.expectRevert(IShared.SalesDisabled.selector);
-        registry.register(cns, "plainname", 1, buyer, 100e6, type(uint256).max, vm.getBlockTimestamp());
+        registry.register(cns, "plainname", 1, buyer, 100e6, type(uint256).max, 0, vm.getBlockTimestamp());
 
         vm.prank(newOp);
         registry.setSalesEnabled(cns, true);
@@ -682,13 +695,13 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         assertEq(registry.owedBalance(attackerPayee), 0);
     }
 
-    function testAdminSwapKeepPolicyDoesNotReopenReservedOrPremiumLabelsToFreeClaims() public {
+    function testControllerSwapKeepPolicyDoesNotReopenReservedOrPremiumLabelsToFreeClaims() public {
         vm.startPrank(op);
         registry.setReservations(cns, _one("heldlabel1"), _oneA(stranger));
         registry.setPremiumPrices(cns, _onePrem("blockedone", 5e6, 2e6));
         vm.stopPrank();
 
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, newOp, replacementPayee, 0, false);
 
         _expectSubmit(abi.encodeWithSelector(IShared.Reserved.selector, stranger), _claim(cns, "heldlabel1"));
@@ -704,7 +717,7 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
     function testKeepPolicySwapThenNewOperatorEditsShareTheSameSlotsAndLaterRetireClearsThem() public {
         vm.prank(op);
         registry.setReservations(cns, _one("firstreserved"), _oneA(stranger));
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, newOp, replacementPayee, 0, false);
 
         // New operator can overwrite and clear entries inherited from the old one.
@@ -722,7 +735,7 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         uint64 nextRevision = registry.policy(cns).revision + 1;
         vm.expectEmit(true, true, true, true, address(registry));
         emit NamespaceOperatorReplaced(cns, otherNewOp, replacementPayee, RENEWAL_PRICE, true, 1, nextRevision);
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, otherNewOp, replacementPayee, RENEWAL_PRICE, true);
         assertEq(registry.reservedFor(cns, "firstreserved"), address(0));
     }
@@ -734,7 +747,7 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         registry.proposeNamespaceOperator(cns, newOp);
         vm.stopPrank();
 
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, address(0), replacementPayee, 0, false);
 
         assertEq(registry.saleConfig(cns).operator, address(0));
@@ -747,11 +760,14 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         registry.acceptNamespaceOperator(cns);
     }
 
-    function testKeepPolicySwapIsAdminOnlyAndValidatesArguments() public {
+    function testKeepPolicySwapIsControllerOnlyAndValidatesArguments() public {
         vm.prank(op);
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.setNamespaceOperator(cns, newOp, replacementPayee, 0, false);
-        vm.startPrank(admin);
+        vm.prank(admin);
+        vm.expectRevert(IShared.Unauthorized.selector);
+        registry.setNamespaceOperator(cns, newOp, replacementPayee, 0, false);
+        vm.startPrank(tldController);
         vm.expectRevert(IShared.InvalidConfiguration.selector);
         registry.setNamespaceOperator(cns, newOp, address(0), 0, false);
         vm.expectRevert(IShared.InvalidConfiguration.selector);
@@ -767,7 +783,7 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
     function testKeepPolicySwapKeepsEarnedCreditsAndLockedRenewalPrices() public {
         _liveSale(op);
         uint256 id = _buy("plainname", 100e6);
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceOperator(cns, newOp, replacementPayee, 0, false);
         assertEq(registry.owedBalance(payee), 85e6);
         assertEq(registry.lockedRenewalPrice(id), RENEWAL_PRICE);

@@ -46,10 +46,14 @@ Deployment records and older source remain unchanged by this inventory.
 ## SharedNameRegistryV5
 
 `SharedNameRegistryV5` (`src/SharedNameRegistryV5.sol`, `docs/shared-name-scope-v5.md`)
-is the mainnet-target shared registry extending V4 with on-chain visible character
-counting for `xn--` emoji names (`src/NameLabel.sol`), multi-script `xn--` TLD
-admission (`src/SharedNameKeysV5.sol`), brand-neutral `Community Names` (`NAMES`)
-EIP-712 v5 metadata and 390x390 SVG cards (`src/SharedNameMetadataV5.sol`), an
-operator-scoped delegated seller door (`setSeller` and `sell`) for future auctions
-and alternate-currency sales, and a 730-day `MAX_AUTHORITY_LIFETIME` ceiling. All
-V2, V3, and V4 files stay untouched and pinned.
+is the immutable mainnet-target shared registry extending V4 with on-chain visible
+character counting for `xn--` emoji names (`src/NameLabel.sol`), multi-script
+`xn--` TLD admission (`src/SharedNameKeysV5.sol`), brand-neutral `Community Names`
+(`NAMES`) EIP-712 v5 metadata and 390x390 SVG cards (`src/SharedNameMetadataV5.sol`),
+permissionless `m-of-n` checker-attested TLD opening/refresh/pause/rebind with a
+30-day `MAX_AUTHORITY_LIFETIME` ceiling, per-TLD delayed successor cutover with
+holder-only `exportToken` (`src/interfaces/ISharedNameSuccessor.sol`), locked
+ERC-2981 resale royalties, paired per-length/per-name renewal prices, an
+operator-scoped delegated seller door (`setSeller` and `sell`) plus direct
+operator `gift`, and namespace-scoped claim receipts. All V2, V3, and V4 files
+stay untouched and pinned.

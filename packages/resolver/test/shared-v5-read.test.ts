@@ -45,6 +45,8 @@ const recipient = '0x2222222222222222222222222222222222222222';
 const paymentToken = '0x3333333333333333333333333333333333333333';
 const grantSigner = '0x4444444444444444444444444444444444444444';
 const holder = '0x5555555555555555555555555555555555555555';
+const checkerA = '0x6666666666666666666666666666666666666666';
+const tldController = '0x7777777777777777777777777777777777777777';
 const localSubmitter = privateKeyToAccount(h('1'));
 const tld = 'testtld';
 const label = 'member001';
@@ -55,11 +57,9 @@ const deployment = { blockNumber: '5', blockHash: h('2'), transactionHash: h('3'
 const safeHash = h('4');
 const claimBlockHash = h('5');
 const relayHash = h('6');
-const ZERO_DIGEST = h('0');
 const baseAuthority = {
-  tld, authorizationHash: h('7'), evidenceHash: h('8'), observedAt: 950n,
-  validUntil: 1800n, maxAuthorityLifetime: 730n * 86400n, revision: 2n, freshnessVersion: 4n,
-  migrationRequired: false, issuanceEnabled: true, opened: true, migrationManifestHash: ZERO_DIGEST,
+  tld, controller: tldController, authorizationHash: h('7'), evidenceHash: h('8'), observedAt: 950n,
+  validUntil: 1800n, revision: 2n, freshnessVersion: 4n, issuanceEnabled: true, opened: true,
 };
 const authorization: ScopeAuthorizationV5 = {
   namespaceId, communityId: h('9'), installationId: h('a'), controller: recipient,
@@ -99,9 +99,8 @@ async function fixture(
   const state = {
     code: deployedCode(registry, false, overrideChainId),
     now: 1005n, safeTimestamp: 1000n, safeHashRecheck: safeHash,
-    deploymentInput: encodeDeployData({ abi, bytecode: initCode, args: [deployer, paymentToken, deployer] }),
+    deploymentInput: encodeDeployData({ abi, bytecode: initCode, args: [deployer, paymentToken, deployer, [checkerA], 1] }),
     authorityValidUntil: authBase.validUntil, authorityIssuanceEnabled: true,
-    maxAuthorityLifetime: authBase.maxAuthorityLifetime,
     scopeEnabled: true, externalNamespaceValidUntil: 1600n,
     namespaceHash: authBase.authorizationHash, externalScopeEvidence: authScope.evidenceHash,
     externalScopeValidUntil: 1550n, expiry: 1200n, recordVersion: 0n, hasARecord: true,
@@ -113,13 +112,12 @@ async function fixture(
     ...authBase,
     validUntil: state.authorityValidUntil,
     issuanceEnabled: state.authorityIssuanceEnabled,
-    maxAuthorityLifetime: state.maxAuthorityLifetime,
   });
   const profile = () => ({
     schema: 'pirate.shared-registry-source/5', protocolVersion: 5, sourceCommit,
     sourceSha256: sharedRegistryV5Build.sourceSha256, abiSha256: sharedRegistryV5Build.abiSha256,
     chainId: overrideChainId, registry, runtimeCodeHash: keccak256(state.code), deployment,
-    constructor: { admin: deployer, paymentToken, treasury: deployer },
+    constructor: { admin: deployer, paymentToken, treasury: deployer, checkers: [checkerA], threshold: 1 },
   });
   function options() {
     const source = profile();
@@ -185,7 +183,7 @@ async function fixture(
           authorityRevision: authBase.revision, policyRevision: 5n, scopeRevision: 3n,
           generation: 1n, status: 0,
           reservedFor: '0x0000000000000000000000000000000000000000', initialPrice: 0n, paidPrice: (1n << 256n) - 1n,
-          renewalToken: paymentToken, annualRenewalPrice: 10n,
+          renewalToken: paymentToken, annualRenewalPrice: 10n, royaltyBps: 500,
           namespaceClaimsRemaining: 8n, scopeClaimsRemaining: 4n, minFreeLabelLength: 8,
           issuanceEnabled: true, salesEnabled: false,
           scopeAuthorizationHash: scopeHash, authorityValidUntil: state.authorityValidUntil,
@@ -201,7 +199,7 @@ async function fixture(
       case 'record': return result(state.hasARecord && call.args?.[1] === dnsKey('', RRTYPE.A)
         ? encodeRRset({ ttl: 3600, rdatas: [encodeA('192.0.2.10')] }) : '0x');
       case 'claimReceipt':
-        assert.deepEqual(call.args, [authScope.communityId, requestId]);
+        assert.deepEqual(call.args, [nsId, authScope.communityId, requestId]);
         return result({ requestHash: state.recordedHash, tokenId: state.recordedToken, blockNumber: state.recordedBlock });
       default: throw new Error('unexpected registry call ' + call.functionName);
     }
@@ -225,7 +223,7 @@ async function fixture(
       }),
       data: encodeAbiParameters(entry.inputs.filter(input => !input.indexed), [
         state.wrongEvent ? h('f') : op.requestHash, nKey, overrideLabel, tId, 1n, recipient,
-        1020n + 365n * 86400n, op.annualRenewalPrice,
+        1020n + 365n * 86400n, op.annualRenewalPrice, op.royaltyBps,
       ]),
     };
   }
@@ -405,7 +403,7 @@ test('V5 compiled ABI bundle, sizes, immutables, and source parser validate clea
     registry,
     runtimeCodeHash: h('a'),
     deployment,
-    constructor: { admin: deployer, paymentToken, treasury: deployer },
+    constructor: { admin: deployer, paymentToken, treasury: deployer, checkers: [checkerA], threshold: 1 },
   };
   assert.equal(parseSharedRegistrySourceV5(source).protocolVersion, 5);
   assert.throws(() => parseSharedRegistrySourceV5({ ...source, schema: 'pirate.shared-registry-source/4', protocolVersion: 4 }));
@@ -432,10 +430,8 @@ test('V5 source verifies exact selected profile, MegaETH mainnet 4326, calldata 
   assert.equal(mainnetChecked.source.chainId, 4326);
 });
 
-test('V5 quote binds label, both proof ports, cap reduction compatibility and preparation to one safe block', async t => {
+test('V5 quote binds label, both proof ports and preparation to one safe block', async t => {
   const f = await fixture(t);
-  // Lowering maxAuthorityLifetime below the already-attested window agrees with on-chain eligibility.
-  f.state.maxAuthorityLifetime = 60n;
   const q = await f.quote();
   assert.equal(q.snapshot.block.hash, safeHash);
   assert.equal(q.snapshot.block.tag, 'safe');
@@ -578,13 +574,14 @@ test('V5 resolution succeeds across lapsed attestation and disabled issuance whi
   await assert.rejects(resolveSharedNameV5(f.options(), { name: 'members.' + '\u212a' + 'ey' }, f.proofs), /label_invalid/);
 });
 
-test('V5 quote, resolution and recovery work for emoji names on emoji TLDs with 730-day authority', async t => {
+test('V5 quote, resolution and recovery work for emoji names on emoji TLDs with 30-day authority', async t => {
   const emojiTld = 'xn--qg8h';
   const emojiLabel = 'xn--1-2sn360a5p05cja68nfd94cbwhy35e';
   const f = await fixture(t, 31337, emojiTld, emojiLabel);
-  f.state.authorityValidUntil = 950n + 730n * 86400n;
+  f.state.authorityValidUntil = 950n + 30n * 86400n;
   const quoted = await f.quote();
   assert.equal(quoted.snapshot.label, emojiLabel);
+  assert.equal(quoted.snapshot.quote.royaltyBps, 500);
   const resolved = await resolveSharedNameV5(f.options(), { name: `${emojiLabel}.${emojiTld}`, dnsTypes: ['A'] }, f.proofs);
   assert.equal(resolved.token.tokenId, f.tokenId);
   assert.deepEqual(resolved.records.dns.A?.values, ['192.0.2.10']);
@@ -593,6 +590,7 @@ test('V5 quote, resolution and recovery work for emoji names on emoji TLDs with 
   assert.equal(rec.state, 'consumed');
   if (rec.state !== 'consumed') assert.fail('consumed receipt required');
   assert.equal(rec.original.tokenId, f.tokenId);
+  assert.equal(rec.original.royaltyBps, 500);
 });
 
 test('V5 recovery accepts an exact consumed claim from a different relay without consulting current usability', async t => {

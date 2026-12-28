@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { hashTypedData, isHex, keccak256, type Abi, type Hex } from 'viem';
 import {
+  attestationTypedDataV5,
   launchDefaultAnnualRenewalPrice,
   prepareSharedClaimV5, scopeAuthorizationTypedDataV5, claimTypedDataV5,
   type ScopeAuthorizationV5, type SharedV5SourceSelection, type SharedV5QuoteSnapshot,
@@ -42,10 +43,10 @@ function fixture() {
     chainId: 31337, registry: source.registry, label: 'member001',
     block: { tag: 'safe', number: 10n, hash: h('8'), timestamp: 1000n },
     authority: {
+      controller: '0x6666666666666666666666666666666666666666',
       authorizationHash: authorization.namespaceAuthorizationHash, evidenceHash: h('b'),
-      observedAt: 900n, validUntil: 4000n, maxAuthorityLifetime: 730n * 86400n,
-      revision: 1n, freshnessVersion: 1n, migrationRequired: false, issuanceEnabled: true,
-      opened: true, migrationManifestHash: h('0'),
+      observedAt: 900n, validUntil: 4000n,
+      revision: 1n, freshnessVersion: 1n, issuanceEnabled: true, opened: true,
     },
     externalValidUntil: { namespace: 3500n, scope: 3600n },
     scope: {
@@ -57,7 +58,7 @@ function fixture() {
     quote: {
       authorityRevision: 1n, policyRevision: 1n, scopeRevision: 1n, generation: 1n, status: 0,
       reservedFor: '0x0000000000000000000000000000000000000000', initialPrice: 0n, paidPrice: (1n << 256n) - 1n,
-      renewalToken: '0x5555555555555555555555555555555555555555', annualRenewalPrice: 5n,
+      renewalToken: '0x5555555555555555555555555555555555555555', annualRenewalPrice: 5n, royaltyBps: 250,
       namespaceClaimsRemaining: 99n, scopeClaimsRemaining: 9n, minFreeLabelLength: 8,
       issuanceEnabled: true, salesEnabled: false,
       scopeAuthorizationHash: authorizationHash, authorityValidUntil: 4000n,
@@ -131,12 +132,24 @@ test('verified external namespace and scope proof bounds cap deadlines and refus
   assert.throws(() => f.prepare(1280n), /v5_claim_window_insufficient/);
 });
 
-test('lowering maxAuthorityLifetime below an already-attested window still prepares matching on-chain eligibility', () => {
+test('attestationTypedDataV5 builds compiled EIP-712 typed data for checker statements', () => {
   const f = fixture();
-  f.snapshot.authority.maxAuthorityLifetime = 60n;
-  f.snapshot.authority.validUntil = f.snapshot.authority.observedAt + 14n * 86400n;
-  f.snapshot.quote.authorityValidUntil = f.snapshot.authority.validUntil;
-  assert.equal(f.prepare().claim.deadline, 1900n);
+  const typed = attestationTypedDataV5(abi, f.source, {
+    action: 1,
+    namespaceId: f.authorization.namespaceId,
+    controller: f.snapshot.authority.controller,
+    authorizationHash: f.snapshot.authority.authorizationHash,
+    evidenceHash: f.snapshot.authority.evidenceHash,
+    observedAt: 900n,
+    validUntil: 900n + 30n * 86400n,
+    submitBy: 1800n,
+    checkerEpoch: 1n,
+    expectedRevision: 0n,
+  });
+  assert.equal(typed.primaryType, 'NamespaceAttestation');
+  assert.equal(typed.domain.name, 'Community Names');
+  assert.equal(typed.domain.version, '5');
+  assert.match(hashTypedData(typed), /^0x[0-9a-f]{64}$/);
 });
 
 test('revoked and unconfigured scopes refuse independently of quote flags', () => {
@@ -301,13 +314,13 @@ test('issuer digest binds commitment, chain, contract, brand and version', () =>
   assert.notEqual(hashTypedData({ ...issuer, domain: { ...issuer.domain, name: 'PirateSharedNames' } }), op.requestHash);
 });
 
-test('fresh namespace observations up to 730 days preserve scope binding and original prepared operation', () => {
+test('fresh namespace observations up to 30 days preserve scope binding and original prepared operation', () => {
   const f = fixture(), original = f.prepare();
   f.snapshot.block.number++;
   f.snapshot.block.hash = h('a');
   f.snapshot.block.timestamp = 1010n;
   f.snapshot.authority.observedAt = 1010n;
-  f.snapshot.authority.validUntil = 1010n + 730n * 86400n;
+  f.snapshot.authority.validUntil = 1010n + 30n * 86400n;
   f.snapshot.quote.authorityValidUntil = f.snapshot.authority.validUntil;
   f.snapshot.authority.evidenceHash = h('c');
   f.snapshot.authority.freshnessVersion++;
@@ -317,6 +330,7 @@ test('fresh namespace observations up to 730 days preserve scope binding and ori
   assert.equal(next.claim.scopeAuthorizationHash, original.claim.scopeAuthorizationHash);
   assert.equal(original.claim.issuedAt, 1000n);
   assert.equal(original.claim.deadline, 1900n);
+  assert.equal(original.royaltyBps, 250);
   assert.equal(original.requestHash, hashTypedData(claimTypedDataV5(abi, f.source, original.claim)));
 });
 
@@ -340,7 +354,7 @@ test('namespace epoch is part of the compiled scope authorization digest', () =>
   assert.throws(() => scopeAuthorizationTypedDataV5(abi, f.source, f.authorization), /v5_invalid_uint64/);
 });
 
-test('namespace observation requires nonzero proof, version and bounded nonfuture time up to 730 days', () => {
+test('namespace observation requires nonzero proof, version and bounded nonfuture time up to 30 days', () => {
   const missing = fixture();
   missing.snapshot.authority.evidenceHash = h('0');
   assert.throws(() => missing.prepare(), /v5_invalid_digest/);
@@ -351,12 +365,12 @@ test('namespace observation requires nonzero proof, version and bounded nonfutur
   future.snapshot.authority.observedAt = 1001n;
   assert.throws(() => future.prepare(), /v5_authority_unavailable/);
   const excessive = fixture();
-  excessive.snapshot.authority.validUntil = excessive.snapshot.authority.observedAt + 730n * 86400n + 1n;
+  excessive.snapshot.authority.validUntil = excessive.snapshot.authority.observedAt + 30n * 86400n + 1n;
   excessive.snapshot.quote.authorityValidUntil = excessive.snapshot.authority.validUntil;
   assert.throws(() => excessive.prepare(), /v5_authority_unavailable/);
 });
 
-test('scope flags cannot authorize an expired suspended or migrating namespace', () => {
+test('scope flags cannot authorize an expired or paused namespace, and out-of-range royalty refuses', () => {
   const expired = fixture();
   expired.snapshot.authority.validUntil = 1000n;
   expired.snapshot.quote.authorityValidUntil = 1000n;
@@ -364,9 +378,9 @@ test('scope flags cannot authorize an expired suspended or migrating namespace',
   const suspended = fixture();
   suspended.snapshot.authority.issuanceEnabled = false;
   assert.throws(() => suspended.prepare(), /v5_authority_unavailable/);
-  const migrating = fixture();
-  migrating.snapshot.authority.migrationRequired = true;
-  assert.throws(() => migrating.prepare(), /v5_authority_unavailable/);
+  const badRoyalty = fixture();
+  badRoyalty.snapshot.quote.royaltyBps = 10_001;
+  assert.throws(() => badRoyalty.prepare(), /v5_royalty_terms/);
 });
 
 test('prepared request and its snapshot stay immutable when inputs are later changed', () => {

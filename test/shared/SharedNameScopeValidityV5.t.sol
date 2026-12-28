@@ -22,6 +22,30 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
         bytes32 indexed namespaceId, bytes32 indexed communityId, bytes32 indexed authorizationHash, uint64 revision
     );
 
+    function _openShortTld(string memory tld, uint64 lifetime_) private returns (bytes32 id) {
+        return _namespaceWith(tld, tldController, tldController, treasury, 10_000, lifetime_, 8);
+    }
+
+    function _rebind(bytes32 id, address newCtrl, bytes32 newAuthHash, address newPayee, uint64 lifetime_) private {
+        IShared.Authority memory a = registry.authority(id);
+        uint64 now_ = uint64(vm.getBlockTimestamp());
+        IShared.NamespaceAttestation memory att = IShared.NamespaceAttestation({
+            action: IShared.AttestationAction.Rebind,
+            namespaceId: id,
+            controller: newCtrl,
+            authorizationHash: newAuthHash,
+            evidenceHash: keccak256(abi.encode("rebind-proof", id, now_, newAuthHash)),
+            observedAt: now_,
+            validUntil: now_ + lifetime_,
+            submitBy: now_ + 600,
+            checkerEpoch: registry.checkerEpoch(),
+            expectedRevision: a.revision
+        });
+        bytes[] memory sigs = _signAttestation1(att);
+        vm.prank(newCtrl);
+        registry.rebindNamespace(att, sigs, newCtrl, newPayee, RENEWAL_PRICE);
+    }
+
     function testUnverifiedCommunityBCannotBorrowCommunityAScope() public {
         assertTrue(registry.quote(ns, COMMUNITY, "member001").issuanceEnabled);
         IShared.Scope memory b = registry.scope(ns, OTHER);
@@ -35,52 +59,25 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
     }
 
     function testDeadlineEqualNamespaceExpirySucceedsOnlyBeforeExpiry() public {
-        vm.prank(admin);
-        registry.attestNamespace(
-            ns,
-            keccak256("fixture-hns-authorization"),
-            keccak256("short-proof"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 100),
-            true,
-            bytes32(0)
-        );
-        IShared.FreeClaim memory c = _claim(ns, "member001");
-        c.deadline = registry.authority(ns).validUntil;
+        bytes32 shortNs = _openShortTld("shortok", 100);
+        IShared.FreeClaim memory c = _claim(shortNs, "member001");
+        c.deadline = registry.authority(shortNs).validUntil;
         vm.warp(c.deadline - 1);
         assertEq(registry.ownerOf(_submit(c)), holder);
     }
 
     function testExactNamespaceExpiryRefusesEvenInclusiveGrantDeadline() public {
-        vm.prank(admin);
-        registry.attestNamespace(
-            ns,
-            keccak256("fixture-hns-authorization"),
-            keccak256("short-proof"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 100),
-            true,
-            bytes32(0)
-        );
-        IShared.FreeClaim memory c = _claim(ns, "member001");
-        c.deadline = registry.authority(ns).validUntil;
+        bytes32 shortNs = _openShortTld("shortexp", 100);
+        IShared.FreeClaim memory c = _claim(shortNs, "member001");
+        c.deadline = registry.authority(shortNs).validUntil;
         vm.warp(c.deadline);
         _expectSubmit(IShared.AuthorityUnavailable.selector, c);
     }
 
     function testGrantDeadlineCannotExceedNamespaceValidity() public {
-        vm.prank(admin);
-        registry.attestNamespace(
-            ns,
-            keccak256("fixture-hns-authorization"),
-            keccak256("short-proof"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 100),
-            true,
-            bytes32(0)
-        );
-        IShared.FreeClaim memory c = _claim(ns, "member001");
-        c.deadline = registry.authority(ns).validUntil + 1;
+        bytes32 shortNs = _openShortTld("shortover", 100);
+        IShared.FreeClaim memory c = _claim(shortNs, "member001");
+        c.deadline = registry.authority(shortNs).validUntil + 1;
         _expectSubmit(IShared.GrantExpired.selector, c);
     }
 
@@ -126,7 +123,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
         bytes memory grant = _signGrant(c);
         vm.expectEmit(true, true, true, true, address(registry));
         emit ScopeRevoked(ns, COMMUNITY, c.scopeAuthorizationHash, 2);
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.revokeScope(ns, COMMUNITY, 1);
         assertFalse(registry.quote(ns, COMMUNITY, c.label).issuanceEnabled);
         vm.expectRevert(IShared.ScopeUnavailable.selector);
@@ -137,7 +134,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
     function testReactivationCannotReplayOldGrantEvenWithSameBinding() public {
         IShared.FreeClaim memory c = _claim(ns, "member001");
         bytes memory grant = _signGrant(c);
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.revokeScope(ns, COMMUNITY, 1);
         _authorize(_authorization(ns, COMMUNITY), 50);
         vm.expectRevert(IShared.RevisionMismatch.selector);
@@ -155,12 +152,12 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
 
     function testRevokeRefusesStaleCAS() public {
         vm.expectRevert(IShared.RevisionMismatch.selector);
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.revokeScope(ns, COMMUNITY, 0);
     }
 
-    function testRegistrarSubmitterControllerAndSignerCannotAdministerScopes() public {
-        address[4] memory callers = [stranger, submitter, holder, grantSigner];
+    function testNonControllerAndAdminCannotAdministerScopes() public {
+        address[5] memory callers = [stranger, submitter, holder, grantSigner, admin];
         IShared.ScopeAuthorization memory a = _authorization(ns, COMMUNITY);
         for (uint256 index; index < callers.length; ++index) {
             vm.startPrank(callers[index]);
@@ -168,35 +165,17 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
             registry.authorizeScope(a, submitter, grantSigner, 50, 1);
             vm.expectRevert(IShared.Unauthorized.selector);
             registry.revokeScope(ns, COMMUNITY, 1);
-            vm.expectRevert(IShared.Unauthorized.selector);
-            registry.transferAdmin(callers[index]);
-            vm.expectRevert(IShared.Unauthorized.selector);
-            registry.attestNamespace(
-                ns,
-                a.namespaceAuthorizationHash,
-                keccak256("fixture-hns-proof"),
-                uint64(vm.getBlockTimestamp()),
-                uint64(vm.getBlockTimestamp() + 100),
-                true,
-                bytes32(0)
-            );
-            vm.expectRevert(IShared.Unauthorized.selector);
-            registry.refreshNamespace(
-                ns,
-                a.namespaceAuthorizationHash,
-                keccak256("next-proof"),
-                uint64(vm.getBlockTimestamp()),
-                uint64(vm.getBlockTimestamp() + 1 days),
-                1,
-                1
-            );
+            if (callers[index] != admin) {
+                vm.expectRevert(IShared.Unauthorized.selector);
+                registry.transferAdmin(callers[index]);
+            }
             vm.stopPrank();
         }
     }
 
     function testSignerAndSubmitterMustRemainDifferentAndRotationInvalidatesPendingGrants() public {
         vm.expectRevert(IShared.InvalidConfiguration.selector);
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.authorizeScope(_authorization(ns, COMMUNITY), grantSigner, grantSigner, 50, 1);
 
         uint256 firstId = _issue("member001");
@@ -205,7 +184,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
         bytes memory pendingGrant = _signGrant(pending);
 
         // Rotating grantSigner invalidates pending grants while preserving counters and receipts.
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.authorizeScope(_authorization(ns, COMMUNITY), submitter, altGrantSigner, 50, 1);
         assertEq(registry.scope(ns, COMMUNITY).totalClaims, 1);
         assertEq(registry.scope(ns, COMMUNITY).grantSigner, altGrantSigner);
@@ -217,54 +196,49 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
         IShared.FreeClaim memory next = _claim(ns, "member002");
         bytes memory altGrant = _signature(ALT_GRANT_KEY, registry.requestHash(next));
         address newSubmitter = makeAddr("new-submitter");
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.authorizeScope(_authorization(ns, COMMUNITY), newSubmitter, altGrantSigner, 50, 2);
         vm.expectRevert(IShared.RevisionMismatch.selector);
         vm.prank(newSubmitter);
         registry.claimFreeName(next, altGrant);
         assertEq(registry.scope(ns, COMMUNITY).totalClaims, 1);
-        assertEq(registry.claimReceipt(COMMUNITY, bytes32(uint256(1))).tokenId, firstId);
+        assertEq(registry.claimReceipt(ns, COMMUNITY, bytes32(uint256(1))).tokenId, firstId);
     }
 
     function testNamespaceAuthorizationChangeClosesScopeUntilExplicitAdmission() public {
-        vm.prank(admin);
-        registry.rebindNamespace(
-            ns,
-            keccak256("changed-hns-authorization"),
-            keccak256("changed-hns-evidence"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 1 days),
-            true,
-            treasury
-        );
+        vm.warp(vm.getBlockTimestamp() + 1);
+        _rebind(ns, tldController, keccak256("changed-hns-authorization"), treasury, 1 days);
+        assertFalse(registry.quote(ns, COMMUNITY, "member001").issuanceEnabled);
+        _expectSubmit(IShared.AuthorityUnavailable.selector, _claim(ns, "member001"));
+
+        vm.prank(tldController);
+        registry.setNamespaceIssuance(ns, true);
         assertFalse(registry.quote(ns, COMMUNITY, "member001").issuanceEnabled);
         _expectSubmit(IShared.ScopeUnavailable.selector, _claim(ns, "member001"));
+
         IShared.ScopeAuthorization memory a = _authorization(ns, COMMUNITY);
         a.namespaceAuthorizationHash = keccak256("changed-hns-authorization");
-        a.namespaceAuthorizationRevision = 2;
+        a.namespaceAuthorizationRevision = registry.authority(ns).revision;
+        _expectAuthorize(IShared.InvalidConfiguration.selector, a, 50);
+
+        vm.prank(tldController);
+        registry.configurePolicy(ns, 100, 8);
         _authorize(a, 50);
         assertEq(registry.ownerOf(_issue("member001")), holder);
     }
 
     function testFreshScopeCannotOverrideSuspendedNamespace() public {
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceIssuance(ns, false);
         assertFalse(registry.quote(ns, COMMUNITY, "member001").issuanceEnabled);
         _expectSubmit(IShared.AuthorityUnavailable.selector, _claim(ns, "member001"));
-    }
-
-    function testScopeCannotBypassRequiredNamespaceMigration() public {
-        bytes32 migrating = _namespace("migrating", true);
-        _expectAuthorize(IShared.MigrationRequired.selector, _authorization(migrating, COMMUNITY), 50);
-        _expectSubmit(IShared.MigrationRequired.selector, _claim(migrating, "member001"));
-        assertFalse(registry.quote(migrating, COMMUNITY, "member001").issuanceEnabled);
     }
 
     function testLifetimeCapsSurviveRevocationAndReauthorization() public {
         _authorize(_authorization(ns, COMMUNITY), 1);
         _issue("member001");
         uint64 rev = registry.scope(ns, COMMUNITY).revision;
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.revokeScope(ns, COMMUNITY, rev);
         _authorize(_authorization(ns, COMMUNITY), 1);
         assertEq(registry.scope(ns, COMMUNITY).totalClaims, 1);
@@ -274,7 +248,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
     }
 
     function testNamespaceCapRemainsSharedAcrossAuthorizedCommunities() public {
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.configurePolicy(ns, 1, 8);
         _authorize(_authorization(ns, OTHER), 2);
         _issue("member001");
@@ -288,7 +262,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
         emit ScopeAuthorized(ns, OTHER, registry.scopeAuthorizationHash(a), a, submitter, grantSigner, 2, 1);
         _authorize(a, 2);
         vm.expectRevert(IShared.RevisionMismatch.selector);
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.authorizeScope(a, submitter, grantSigner, 2, 0);
     }
 
@@ -338,7 +312,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
         assertNotEq(registry.scopeAuthorizationHash(a), expected);
     }
 
-    function testIssuerGrantHashMatchesIndependentV4Encoding() public view {
+    function testIssuerGrantHashMatchesIndependentEncoding() public view {
         IShared.FreeClaim memory c = _claimView();
         bytes32 domainHash = keccak256(
             abi.encode(
@@ -398,8 +372,8 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
     function testRevokedScopeRetainsNFTLockedRenewalReceiptAndClearsRecordsOnTransfer() public {
         IShared.FreeClaim memory c = _claim(ns, "member001");
         uint256 id = _submit(c);
-        IShared.ClaimReceipt memory receipt = registry.claimReceipt(COMMUNITY, c.requestId);
-        vm.prank(admin);
+        IShared.ClaimReceipt memory receipt = registry.claimReceipt(ns, COMMUNITY, c.requestId);
+        vm.prank(tldController);
         registry.revokeScope(ns, COMMUNITY, c.scopeRevision);
         vm.prank(holder);
         registry.setRecord(id, bytes32(uint256(1)), hex"1234");
@@ -417,7 +391,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
         assertEq(registry.record(id, bytes32(uint256(1))), hex"5678");
         assertEq(registry.lockedRenewalPrice(id), RENEWAL_PRICE);
         assertEq(registry.expiresAt(id), priorExpiry + 365 days);
-        IShared.ClaimReceipt memory retained = registry.claimReceipt(COMMUNITY, c.requestId);
+        IShared.ClaimReceipt memory retained = registry.claimReceipt(ns, COMMUNITY, c.requestId);
         assertEq(retained.requestHash, receipt.requestHash);
         assertEq(retained.tokenId, id);
         _expectSubmit(abi.encodeWithSelector(IShared.RequestAlreadyUsed.selector, receipt.requestHash, id), c);
@@ -431,23 +405,14 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
         _expectSubmit(IShared.Unavailable.selector, next);
         vm.warp(uint256(registry.expiresAt(oldId)) + 30 days);
         assertEq(uint256(registry.status(oldId)), uint256(IShared.Status.Released));
-        // Same-hash re-attestation after lapse preserves revision so scopes survive.
-        vm.prank(refresher);
-        registry.refreshNamespace(
-            ns,
-            keccak256("fixture-hns-authorization"),
-            keccak256("fixture-hns-proof-2"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 1 days),
-            1,
-            1
-        );
+        // Permissionless refresh after lapse preserves revision so scopes survive.
+        _refresh(ns, uint64(vm.getBlockTimestamp() + 1 days));
         next = _claimFor(ns, OTHER, "member001", holder);
         uint256 nextId = _submit(next);
         assertNotEq(nextId, oldId);
         assertEq(registry.generationOf(nextId), 2);
         assertEq(uint256(registry.status(oldId)), uint256(IShared.Status.Superseded));
-        assertEq(registry.claimReceipt(COMMUNITY, original.requestId).tokenId, oldId);
+        assertEq(registry.claimReceipt(ns, COMMUNITY, original.requestId).tokenId, oldId);
         assertEq(registry.policy(ns).totalClaims, 2);
         assertEq(registry.scope(ns, COMMUNITY).totalClaims, 1);
         assertEq(registry.scope(ns, OTHER).totalClaims, 1);
@@ -460,32 +425,39 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
         IShared.Authority memory before_ = registry.authority(ns);
         IShared.Scope memory scopeBefore = registry.scope(ns, COMMUNITY);
         vm.warp(vm.getBlockTimestamp() + 10);
+        uint64 now_ = uint64(vm.getBlockTimestamp());
+        bytes32 ev = keccak256("new-observation");
+        IShared.NamespaceAttestation memory att = IShared.NamespaceAttestation({
+            action: IShared.AttestationAction.Refresh,
+            namespaceId: ns,
+            controller: before_.controller,
+            authorizationHash: before_.authorizationHash,
+            evidenceHash: ev,
+            observedAt: now_,
+            validUntil: now_ + 10 days,
+            submitBy: now_ + 600,
+            checkerEpoch: registry.checkerEpoch(),
+            expectedRevision: before_.revision
+        });
+        bytes[] memory sigs = _signAttestation1(att);
         vm.expectEmit(true, false, false, true, address(registry));
         emit IShared.AuthorityAttested(
             ns,
             before_.authorizationHash,
-            keccak256("new-observation"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 1 days),
+            ev,
+            now_,
+            now_ + 10 days,
             before_.revision,
             before_.freshnessVersion + 1,
             true
         );
-        vm.prank(refresher);
-        registry.refreshNamespace(
-            ns,
-            before_.authorizationHash,
-            keccak256("new-observation"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 1 days),
-            before_.revision,
-            before_.freshnessVersion
-        );
+        vm.prank(stranger);
+        registry.refreshNamespace(att, sigs);
         IShared.Authority memory after_ = registry.authority(ns);
         assertEq(after_.revision, before_.revision);
         assertEq(after_.authorizationHash, before_.authorizationHash);
         assertEq(after_.freshnessVersion, before_.freshnessVersion + 1);
-        assertEq(after_.evidenceHash, keccak256("new-observation"));
+        assertEq(after_.evidenceHash, ev);
         assertEq(registry.scope(ns, COMMUNITY).authorizationHash, scopeBefore.authorizationHash);
         assertEq(registry.scope(ns, COMMUNITY).revision, scopeBefore.revision);
         assertEq(registry.scope(ns, COMMUNITY).totalClaims, 1);
@@ -503,16 +475,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
         IShared.FreeClaim memory c = _claim(ns, "member001");
         bytes memory grant = _signGrant(c);
         vm.warp(uint256(c.deadline) + 1);
-        vm.prank(refresher);
-        registry.refreshNamespace(
-            ns,
-            keccak256("fixture-hns-authorization"),
-            keccak256("next-proof"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 1 days),
-            1,
-            1
-        );
+        _refresh(ns, uint64(vm.getBlockTimestamp() + 10 days));
         assertTrue(registry.quote(ns, COMMUNITY, c.label).issuanceEnabled);
         vm.expectRevert(IShared.GrantExpired.selector);
         vm.prank(submitter);
@@ -521,259 +484,264 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
     }
 
     function testNamespaceRefreshCannotReviveRevokedCommunityScope() public {
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.revokeScope(ns, COMMUNITY, 1);
         vm.warp(vm.getBlockTimestamp() + 10);
-        vm.prank(refresher);
-        registry.refreshNamespace(
-            ns,
-            keccak256("fixture-hns-authorization"),
-            keccak256("next-proof"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 1 days),
-            1,
-            1
-        );
+        _refresh(ns, uint64(vm.getBlockTimestamp() + 10 days));
         assertFalse(registry.quote(ns, COMMUNITY, "member001").issuanceEnabled);
         _expectSubmit(IShared.ScopeUnavailable.selector, _claim(ns, "member001"));
     }
 
-    function testLapsedNamespaceRecoversViaRefresherPreservingScopesWhileExpiredGrantStaysExpired() public {
-        bytes32 binding = keccak256("fixture-hns-authorization");
-        vm.prank(admin);
-        registry.attestNamespace(
-            ns,
-            binding,
-            keccak256("short-proof"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 100),
-            true,
-            bytes32(0)
-        );
-        // Repeating same hash + issuanceEnabled kept revision == 1.
-        assertEq(registry.authority(ns).revision, 1);
-        assertEq(registry.authority(ns).freshnessVersion, 2);
-
-        IShared.FreeClaim memory c = _claim(ns, "member001");
-        c.deadline = uint64(vm.getBlockTimestamp() + 100);
+    function testLapsedNamespaceRecoversViaPermissionlessRefreshPreservingScopes() public {
+        bytes32 shortNs = _openShortTld("lapsed", 100);
+        IShared.FreeClaim memory c = _claim(shortNs, "member001");
+        c.deadline = registry.authority(shortNs).validUntil;
         bytes memory expiredGrant = _signGrant(c);
 
         // Allow attestation to lapse: issuance stops.
         vm.warp(c.deadline);
-        assertFalse(registry.quote(ns, COMMUNITY, "member001").issuanceEnabled);
+        assertFalse(registry.quote(shortNs, COMMUNITY, "member001").issuanceEnabled);
         vm.expectRevert(IShared.AuthorityUnavailable.selector);
         vm.prank(submitter);
         registry.claimFreeName(c, expiredGrant);
 
-        // Refresher key reopens issuance with fresh evidence, preserving revision and scope.
+        // Anyone relays a fresh checker-signed refresh: preserves revision and scope.
         vm.warp(vm.getBlockTimestamp() + 10);
-        vm.prank(refresher);
-        registry.refreshNamespace(
-            ns,
-            binding,
-            keccak256("recovery-proof"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + DEFAULT_AUTH_LIFETIME),
-            1,
-            2
-        );
-        assertEq(registry.authority(ns).revision, 1);
-        assertEq(registry.authority(ns).freshnessVersion, 3);
-        assertTrue(registry.quote(ns, COMMUNITY, "member001").issuanceEnabled);
+        _refresh(shortNs, uint64(vm.getBlockTimestamp() + DEFAULT_AUTH_LIFETIME));
+        assertEq(registry.authority(shortNs).revision, 1);
+        assertEq(registry.authority(shortNs).freshnessVersion, 2);
+        assertTrue(registry.quote(shortNs, COMMUNITY, "member001").issuanceEnabled);
 
-        // The lapsed grant stays expired; a fresh grant succeeds without scope re-admission.
+        // Lapsed grant stays expired; fresh grant succeeds without re-authorizing scope.
         vm.expectRevert(IShared.GrantExpired.selector);
         vm.prank(submitter);
         registry.claimFreeName(c, expiredGrant);
-        assertEq(registry.ownerOf(_issue("member001")), holder);
+        assertEq(registry.ownerOf(_submit(_claim(shortNs, "member001"))), holder);
     }
 
     function testNamespaceRevokeReenableCannotReuseOldScopeOrGrant() public {
         IShared.FreeClaim memory c = _claim(ns, "member001");
         // Repeating current issuance setting preserves epoch.
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceIssuance(ns, true);
         assertEq(registry.authority(ns).revision, 1);
 
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setNamespaceIssuance(ns, false);
         assertEq(registry.authority(ns).revision, 2);
         vm.warp(vm.getBlockTimestamp() + 1);
+        IShared.Authority memory a = registry.authority(ns);
+        IShared.NamespaceAttestation memory badRefresh = IShared.NamespaceAttestation({
+            action: IShared.AttestationAction.Refresh,
+            namespaceId: ns,
+            controller: a.controller,
+            authorizationHash: a.authorizationHash,
+            evidenceHash: keccak256("next-proof"),
+            observedAt: uint64(vm.getBlockTimestamp()),
+            validUntil: uint64(vm.getBlockTimestamp() + 10 days),
+            submitBy: uint64(vm.getBlockTimestamp() + 600),
+            checkerEpoch: registry.checkerEpoch(),
+            expectedRevision: a.revision
+        });
+        bytes[] memory sigs = _signAttestation1(badRefresh);
         vm.expectRevert(IShared.AuthorityUnavailable.selector);
-        vm.prank(refresher);
-        registry.refreshNamespace(
-            ns,
-            keccak256("fixture-hns-authorization"),
-            keccak256("next-proof"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 1 days),
-            2,
-            1
-        );
-        vm.prank(admin);
+        registry.refreshNamespace(badRefresh, sigs);
+
+        vm.prank(tldController);
         registry.setNamespaceIssuance(ns, true);
         assertEq(registry.authority(ns).revision, 3);
         assertFalse(registry.quote(ns, COMMUNITY, c.label).issuanceEnabled);
-        IShared.ScopeAuthorization memory a = _authorization(ns, COMMUNITY);
-        a.namespaceAuthorizationRevision = 3;
-        _authorize(a, 50);
+        IShared.ScopeAuthorization memory sa = _authorization(ns, COMMUNITY);
+        sa.namespaceAuthorizationRevision = 3;
+        _authorize(sa, 50);
         _expectSubmit(IShared.RevisionMismatch.selector, c);
     }
 
     function testNamespaceOwnershipEpochReturningToSameHashCannotRestoreScope() public {
         IShared.FreeClaim memory c = _claim(ns, "member001");
-        vm.startPrank(admin);
-        registry.rebindNamespace(
-            ns,
-            keccak256("different-owner"),
-            keccak256("proof-two"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 1 days),
-            true,
-            treasury
-        );
-        registry.rebindNamespace(
-            ns,
-            keccak256("fixture-hns-authorization"),
-            keccak256("proof-three"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 1 days),
-            true,
-            treasury
-        );
-        vm.stopPrank();
-        assertEq(registry.authority(ns).revision, 3);
+        vm.warp(vm.getBlockTimestamp() + 1);
+        _rebind(ns, tldController, keccak256("different-owner"), treasury, 1 days);
+        vm.warp(vm.getBlockTimestamp() + 1);
+        _rebind(ns, tldController, keccak256("fixture-hns-authorization"), treasury, 1 days);
+        vm.prank(tldController);
+        registry.setNamespaceIssuance(ns, true);
+        assertEq(registry.authority(ns).revision, 4);
         assertEq(registry.scope(ns, COMMUNITY).namespaceAuthorizationRevision, 1);
         assertFalse(registry.quote(ns, COMMUNITY, c.label).issuanceEnabled);
         _expectSubmit(IShared.ScopeUnavailable.selector, c);
         IShared.ScopeAuthorization memory current = _authorization(ns, COMMUNITY);
-        current.namespaceAuthorizationRevision = 3;
+        current.namespaceAuthorizationRevision = 4;
+        _expectAuthorize(IShared.InvalidConfiguration.selector, current, 50);
+        vm.prank(tldController);
+        registry.configurePolicy(ns, 100, 8);
         _authorize(current, 50);
         _expectSubmit(IShared.RevisionMismatch.selector, c);
     }
 
     function testNamespaceRefreshRejectsChangedBindingInvalidEvidenceAndUnboundedTime() public {
         IShared.Authority memory a = registry.authority(ns);
-        vm.startPrank(refresher);
-        vm.expectRevert(IShared.InvalidConfiguration.selector);
-        registry.refreshNamespace(ns, a.authorizationHash, a.evidenceHash, a.observedAt, a.validUntil, 1, 1);
+        uint64 obs = a.observedAt;
+        // Same observedAt -> InvalidAttestation.
+        {
+            IShared.NamespaceAttestation memory sameObs = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Refresh,
+                namespaceId: ns,
+                controller: a.controller,
+                authorizationHash: a.authorizationHash,
+                evidenceHash: a.evidenceHash,
+                observedAt: obs,
+                validUntil: a.validUntil,
+                submitBy: obs + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.revision
+            });
+            bytes[] memory sigs = _signAttestation1(sameObs);
+            vm.expectRevert(IShared.InvalidAttestation.selector);
+            registry.refreshNamespace(sameObs, sigs);
+        }
+
         vm.warp(vm.getBlockTimestamp() + 1);
-        vm.expectRevert(IShared.InvalidConfiguration.selector);
-        registry.refreshNamespace(
-            ns, keccak256("other-binding"), a.evidenceHash, uint64(vm.getBlockTimestamp()), a.validUntil, 1, 1
-        );
-        vm.expectRevert(IShared.InvalidConfiguration.selector);
-        registry.refreshNamespace(
-            ns, a.authorizationHash, bytes32(0), uint64(vm.getBlockTimestamp()), a.validUntil, 1, 1
-        );
-        vm.expectRevert(IShared.InvalidConfiguration.selector);
-        registry.refreshNamespace(
-            ns, a.authorizationHash, a.evidenceHash, uint64(vm.getBlockTimestamp() + 1), a.validUntil, 1, 1
-        );
-        vm.expectRevert(IShared.InvalidConfiguration.selector);
-        registry.refreshNamespace(
-            ns, a.authorizationHash, a.evidenceHash, uint64(vm.getBlockTimestamp()), a.validUntil - 1, 1, 1
-        );
-        vm.expectRevert(IShared.InvalidConfiguration.selector);
-        registry.refreshNamespace(
-            ns,
-            a.authorizationHash,
-            a.evidenceHash,
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + DEFAULT_AUTH_LIFETIME + 1),
-            1,
-            1
-        );
-        registry.refreshNamespace(
-            ns,
-            a.authorizationHash,
-            a.evidenceHash,
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + DEFAULT_AUTH_LIFETIME),
-            1,
-            1
-        );
-        vm.stopPrank();
+        uint64 now_ = uint64(vm.getBlockTimestamp());
+
+        // Wrong authorizationHash -> InvalidAttestation.
+        {
+            IShared.NamespaceAttestation memory att = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Refresh,
+                namespaceId: ns,
+                controller: a.controller,
+                authorizationHash: keccak256("other-binding"),
+                evidenceHash: a.evidenceHash,
+                observedAt: now_,
+                validUntil: now_ + 10 days,
+                submitBy: now_ + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.revision
+            });
+            bytes[] memory sigs = _signAttestation1(att);
+            vm.expectRevert(IShared.InvalidAttestation.selector);
+            registry.refreshNamespace(att, sigs);
+        }
+
+        // Zero evidenceHash -> InvalidAttestation.
+        {
+            IShared.NamespaceAttestation memory att = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Refresh,
+                namespaceId: ns,
+                controller: a.controller,
+                authorizationHash: a.authorizationHash,
+                evidenceHash: bytes32(0),
+                observedAt: now_,
+                validUntil: now_ + 10 days,
+                submitBy: now_ + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.revision
+            });
+            bytes[] memory sigs = _signAttestation1(att);
+            vm.expectRevert(IShared.InvalidAttestation.selector);
+            registry.refreshNamespace(att, sigs);
+        }
+
+        // Future observedAt -> InvalidAttestation.
+        {
+            IShared.NamespaceAttestation memory att = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Refresh,
+                namespaceId: ns,
+                controller: a.controller,
+                authorizationHash: a.authorizationHash,
+                evidenceHash: a.evidenceHash,
+                observedAt: now_ + 1,
+                validUntil: now_ + 10 days,
+                submitBy: now_ + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.revision
+            });
+            bytes[] memory sigs = _signAttestation1(att);
+            vm.expectRevert(IShared.InvalidAttestation.selector);
+            registry.refreshNamespace(att, sigs);
+        }
+
+        // Shorter validUntil -> InvalidAttestation.
+        {
+            IShared.NamespaceAttestation memory att = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Refresh,
+                namespaceId: ns,
+                controller: a.controller,
+                authorizationHash: a.authorizationHash,
+                evidenceHash: a.evidenceHash,
+                observedAt: now_,
+                validUntil: a.validUntil - 1,
+                submitBy: now_ + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.revision
+            });
+            bytes[] memory sigs = _signAttestation1(att);
+            vm.expectRevert(IShared.InvalidAttestation.selector);
+            registry.refreshNamespace(att, sigs);
+        }
+
+        // Exceeds 30-day MAX_AUTHORITY_LIFETIME -> InvalidAttestation.
+        {
+            IShared.NamespaceAttestation memory att = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Refresh,
+                namespaceId: ns,
+                controller: a.controller,
+                authorizationHash: a.authorizationHash,
+                evidenceHash: a.evidenceHash,
+                observedAt: now_,
+                validUntil: now_ + 30 days + 1,
+                submitBy: now_ + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: a.revision
+            });
+            bytes[] memory sigs = _signAttestation1(att);
+            vm.expectRevert(IShared.InvalidAttestation.selector);
+            registry.refreshNamespace(att, sigs);
+        }
+
+        // Valid 30-day refresh succeeds.
+        _refresh(ns, now_ + 30 days);
         assertEq(registry.authority(ns).revision, 1);
         assertEq(registry.authority(ns).freshnessVersion, 2);
     }
 
-    function testNamespaceRefreshCASRejectsStaleEpochAndObservationVersion() public {
+    function testNamespaceRefreshRejectsStaleRevisionAndReplay() public {
         IShared.Authority memory a = registry.authority(ns);
         vm.warp(vm.getBlockTimestamp() + 1);
-        vm.startPrank(refresher);
+        uint64 now_ = uint64(vm.getBlockTimestamp());
+        IShared.NamespaceAttestation memory badRev = IShared.NamespaceAttestation({
+            action: IShared.AttestationAction.Refresh,
+            namespaceId: ns,
+            controller: a.controller,
+            authorizationHash: a.authorizationHash,
+            evidenceHash: a.evidenceHash,
+            observedAt: now_,
+            validUntil: now_ + 10 days,
+            submitBy: now_ + 600,
+            checkerEpoch: registry.checkerEpoch(),
+            expectedRevision: 0
+        });
+        bytes[] memory badSigs = _signAttestation1(badRev);
         vm.expectRevert(IShared.RevisionMismatch.selector);
-        registry.refreshNamespace(
-            ns,
-            a.authorizationHash,
-            a.evidenceHash,
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 1 days),
-            0,
-            1
-        );
-        registry.refreshNamespace(
-            ns,
-            a.authorizationHash,
-            a.evidenceHash,
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 1 days),
-            1,
-            1
-        );
-        vm.warp(vm.getBlockTimestamp() + 1);
-        vm.expectRevert(IShared.RevisionMismatch.selector);
-        registry.refreshNamespace(
-            ns,
-            a.authorizationHash,
-            keccak256("newer-proof"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 1 days),
-            1,
-            1
-        );
-        vm.stopPrank();
+        registry.refreshNamespace(badRev, badSigs);
+
+        // Valid refresh cannot be replayed because observedAt <= a.observedAt.
+        IShared.NamespaceAttestation memory good = badRev;
+        good.expectedRevision = 1;
+        bytes[] memory goodSigs = _signAttestation1(good);
+        registry.refreshNamespace(good, goodSigs);
         assertEq(registry.authority(ns).freshnessVersion, 2);
-        assertEq(registry.authority(ns).evidenceHash, a.evidenceHash);
+
+        vm.expectRevert(IShared.InvalidAttestation.selector);
+        registry.refreshNamespace(good, goodSigs);
     }
 
-    function testNamespaceRefreshCannotInitializeOrBypassMigration() public {
-        vm.prank(admin);
-        bytes32 pending =
-            registry.registerNamespace("pendingtld", false, admin, treasury, 10_000, 1 days, RENEWAL_PRICE);
-        vm.expectRevert(IShared.AuthorityUnavailable.selector);
-        vm.prank(refresher);
-        registry.refreshNamespace(
-            pending,
-            keccak256("binding"),
-            keccak256("proof"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 100),
-            0,
-            0
-        );
-        bytes32 migrating = _namespace("migrating", true);
-        vm.expectRevert(IShared.MigrationRequired.selector);
-        vm.prank(refresher);
-        registry.refreshNamespace(
-            migrating,
-            keccak256("fixture-hns-authorization"),
-            keccak256("proof"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 100),
-            1,
-            1
-        );
-        assertFalse(registry.authority(pending).issuanceEnabled);
-        assertEq(registry.authority(pending).revision, 0);
-    }
-
-    function testFixedCollectionMetadataRetainsERC721Surface() public view {
+    function testFixedCollectionMetadataRetainsERC721AndERC2981Surface() public view {
         assertEq(registry.name(), "Community Names");
         assertEq(registry.symbol(), "NAMES");
         assertTrue(registry.supportsInterface(0x80ac58cd));
         assertTrue(registry.supportsInterface(0x5b5e139f));
         assertTrue(registry.supportsInterface(0x49064906));
+        assertTrue(registry.supportsInterface(0x2a55205a));
         assertTrue(registry.supportsInterface(0x01ffc9a7));
         assertFalse(registry.supportsInterface(0xffffffff));
     }
@@ -789,16 +757,7 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
         string memory releasedUri = registry.tokenURI(oldId);
         assertTrue(bytes(releasedUri).length > 29);
         assertNotEq(keccak256(bytes(activeUri)), keccak256(bytes(releasedUri)));
-        vm.prank(refresher);
-        registry.refreshNamespace(
-            ns,
-            keccak256("fixture-hns-authorization"),
-            keccak256("fixture-hns-proof-2"),
-            uint64(vm.getBlockTimestamp()),
-            uint64(vm.getBlockTimestamp() + 1 days),
-            1,
-            1
-        );
+        _refresh(ns, uint64(vm.getBlockTimestamp() + 1 days));
         uint256 currentId = _issue("member001");
         assertTrue(bytes(registry.tokenURI(currentId)).length > 29);
         vm.expectRevert(abi.encodeWithSelector(IERC721Errors.ERC721NonexistentToken.selector, oldId));
@@ -842,10 +801,10 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
     function testLapsedAuthorityAndRevokedScopeDoNotBlockZeroPriceThirdPartyRenewalInGrace() public {
         IShared.PriceTier[] memory tiers = new IShared.PriceTier[](1);
         tiers[0] = IShared.PriceTier(type(uint256).max, 0);
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.setLengthPrices(ns, tiers);
         uint256 id = _issue("member001");
-        vm.prank(admin);
+        vm.prank(tldController);
         registry.revokeScope(ns, COMMUNITY, 1);
         vm.warp(registry.expiresAt(id) + 1);
         assertEq(uint256(registry.status(id)), uint256(IShared.Status.Grace));

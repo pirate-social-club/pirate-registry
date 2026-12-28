@@ -1,44 +1,44 @@
 {
   "schema": "pirate.shared-registry-v5-abi/1",
   "protocolVersion": 5,
-  "sourceSha256": "193d529f147cf55dd1c75b2c3ef0584f468ebea7494cb33e197db1bbe10ffce6",
-  "abiSha256": "40bef5dcd3ea1e763857273422557a0ba141654ad2782071b81177815b912866",
-  "initCodeSha256": "a8ef1a29356686858120a8654c00dbbfcbd5090a286f3d15b456eefad19d66da",
-  "runtimeTemplateSha256": "0e1576832c8087a1ddae41d687b6756dbb86b36bbbab5c88ef8b98849ffb6c43",
-  "initCodeBytes": 50885,
-  "constructorArgsBytes": 96,
-  "completeInitCodeBytes": 50981,
-  "runtimeBytes": 49386,
+  "sourceSha256": "9a24eb3e51646f0eb0c452ab4225e01bb07e94ace3061c3c7a13be1df22ff9f3",
+  "abiSha256": "ee8d299519e648df8b33045d49b2c47efa72ff6401bf1d59e73f7f641b763b30",
+  "initCodeSha256": "203d256850622430f5ae33ea55e854387a060dcf65060e3782eab99a250a6fa6",
+  "runtimeTemplateSha256": "b1342afe93bc03f12c67a8ea44e37135e235fada703841e8d05c3ba1e70f78a6",
+  "initCodeBytes": 62078,
+  "constructorArgsBytes": 288,
+  "completeInitCodeBytes": 62366,
+  "runtimeBytes": 59906,
   "immutables": {
     "paymentTokenOffsets": [
-      2154,
-      7225,
-      7504,
-      8087,
-      9436,
-      10340,
-      14226,
-      18538,
-      23485
+      2845,
+      10932,
+      11400,
+      13014,
+      13912,
+      17886,
+      24982,
+      32639,
+      32918
     ],
-    "domainSeparatorOffset": 35069,
-    "chainIdOffset": 35027,
-    "verifyingContractOffset": 34985,
-    "hashedNameOffset": 35150,
-    "hashedVersionOffset": 35190
+    "domainSeparatorOffset": 44776,
+    "chainIdOffset": 44734,
+    "verifyingContractOffset": 44692,
+    "hashedNameOffset": 44857,
+    "hashedVersionOffset": 44897
   },
   "sizes": {
-    "runtimeBytes": 49386,
+    "runtimeBytes": 59906,
     "megaEthMaxRuntimeBytes": 524288,
-    "runtimeMarginBytes": 474902,
-    "creationCodeBytes": 50885,
-    "constructorArgsBytes": 96,
-    "completeInitCodeBytes": 50981,
+    "runtimeMarginBytes": 464382,
+    "creationCodeBytes": 62078,
+    "constructorArgsBytes": 288,
+    "completeInitCodeBytes": 62366,
     "megaEthMaxInitCodeBytes": 548864,
-    "initCodeMarginBytes": 497883,
+    "initCodeMarginBytes": 486498,
     "ethereumEip170Bytes": 24576,
     "exceedsEthereumEip170": true,
-    "deltaVsEthereumEip170Bytes": 24810
+    "deltaVsEthereumEip170Bytes": 35330
   },
   "abi": [
     {
@@ -58,9 +58,32 @@
           "name": "treasury_",
           "type": "address",
           "internalType": "address"
+        },
+        {
+          "name": "initialCheckers_",
+          "type": "address[]",
+          "internalType": "address[]"
+        },
+        {
+          "name": "initialThreshold_",
+          "type": "uint8",
+          "internalType": "uint8"
         }
       ],
       "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "ATTESTATION_TYPEHASH",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ],
+      "stateMutability": "view"
     },
     {
       "type": "function",
@@ -110,6 +133,19 @@
           "name": "",
           "type": "uint256",
           "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "MAX_CHECKERS",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint8",
+          "internalType": "uint8"
         }
       ],
       "stateMutability": "view"
@@ -194,6 +230,19 @@
     },
     {
       "type": "function",
+      "name": "MAX_SELL_PRICE",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
       "name": "NOT_FOR_SALE",
       "inputs": [],
       "outputs": [
@@ -233,6 +282,19 @@
     },
     {
       "type": "function",
+      "name": "TIMELOCK_DELAY",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
       "name": "YEAR",
       "inputs": [],
       "outputs": [
@@ -254,6 +316,19 @@
     {
       "type": "function",
       "name": "acceptNamespaceOperator",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "activateSuccessor",
       "inputs": [
         {
           "name": "namespaceId",
@@ -297,46 +372,74 @@
     },
     {
       "type": "function",
-      "name": "attestNamespace",
+      "name": "attestationHash",
       "inputs": [
         {
-          "name": "namespaceId",
-          "type": "bytes32",
-          "internalType": "bytes32"
-        },
+          "name": "att",
+          "type": "tuple",
+          "internalType": "struct ISharedNameRegistryV5.NamespaceAttestation",
+          "components": [
+            {
+              "name": "action",
+              "type": "uint8",
+              "internalType": "enum ISharedNameRegistryV5.AttestationAction"
+            },
+            {
+              "name": "namespaceId",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "controller",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "authorizationHash",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "evidenceHash",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "observedAt",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "validUntil",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "submitBy",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "checkerEpoch",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "expectedRevision",
+              "type": "uint64",
+              "internalType": "uint64"
+            }
+          ]
+        }
+      ],
+      "outputs": [
         {
-          "name": "authorizationHash",
-          "type": "bytes32",
-          "internalType": "bytes32"
-        },
-        {
-          "name": "evidenceHash",
-          "type": "bytes32",
-          "internalType": "bytes32"
-        },
-        {
-          "name": "observedAt",
-          "type": "uint64",
-          "internalType": "uint64"
-        },
-        {
-          "name": "validUntil",
-          "type": "uint64",
-          "internalType": "uint64"
-        },
-        {
-          "name": "issuanceEnabled",
-          "type": "bool",
-          "internalType": "bool"
-        },
-        {
-          "name": "migrationManifestHash",
+          "name": "",
           "type": "bytes32",
           "internalType": "bytes32"
         }
       ],
-      "outputs": [],
-      "stateMutability": "nonpayable"
+      "stateMutability": "view"
     },
     {
       "type": "function",
@@ -360,6 +463,11 @@
               "internalType": "string"
             },
             {
+              "name": "controller",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
               "name": "authorizationHash",
               "type": "bytes32",
               "internalType": "bytes32"
@@ -380,11 +488,6 @@
               "internalType": "uint64"
             },
             {
-              "name": "maxAuthorityLifetime",
-              "type": "uint64",
-              "internalType": "uint64"
-            },
-            {
               "name": "revision",
               "type": "uint64",
               "internalType": "uint64"
@@ -395,11 +498,6 @@
               "internalType": "uint64"
             },
             {
-              "name": "migrationRequired",
-              "type": "bool",
-              "internalType": "bool"
-            },
-            {
               "name": "issuanceEnabled",
               "type": "bool",
               "internalType": "bool"
@@ -408,11 +506,6 @@
               "name": "opened",
               "type": "bool",
               "internalType": "bool"
-            },
-            {
-              "name": "migrationManifestHash",
-              "type": "bytes32",
-              "internalType": "bytes32"
             }
           ]
         }
@@ -534,6 +627,26 @@
     },
     {
       "type": "function",
+      "name": "cancelAddChecker",
+      "inputs": [
+        {
+          "name": "checker",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "cancelLowerThreshold",
+      "inputs": [],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
       "name": "cancelNamespaceOperatorProposal",
       "inputs": [
         {
@@ -544,6 +657,58 @@
       ],
       "outputs": [],
       "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "cancelSuccessor",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "checkerEpoch",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint64",
+          "internalType": "uint64"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "checkerThreshold",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint8",
+          "internalType": "uint8"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "checkers",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address[]",
+          "internalType": "address[]"
+        }
+      ],
+      "stateMutability": "view"
     },
     {
       "type": "function",
@@ -645,6 +810,11 @@
       "type": "function",
       "name": "claimReceipt",
       "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        },
         {
           "name": "communityId",
           "type": "bytes32",
@@ -759,6 +929,19 @@
     },
     {
       "type": "function",
+      "name": "defaultPirateFeeBps",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint16",
+          "internalType": "uint16"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
       "name": "effectiveOwner",
       "inputs": [
         {
@@ -821,6 +1004,26 @@
     },
     {
       "type": "function",
+      "name": "executeAddChecker",
+      "inputs": [
+        {
+          "name": "checker",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "executeLowerThreshold",
+      "inputs": [],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
       "name": "expiresAt",
       "inputs": [
         {
@@ -837,6 +1040,19 @@
         }
       ],
       "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "exportToken",
+      "inputs": [
+        {
+          "name": "tokenId",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
     },
     {
       "type": "function",
@@ -878,7 +1094,7 @@
     },
     {
       "type": "function",
-      "name": "importNames",
+      "name": "gift",
       "inputs": [
         {
           "name": "namespaceId",
@@ -886,51 +1102,23 @@
           "internalType": "bytes32"
         },
         {
-          "name": "entries",
-          "type": "tuple[]",
-          "internalType": "struct ISharedNameRegistryV5.ImportedName[]",
-          "components": [
-            {
-              "name": "label",
-              "type": "string",
-              "internalType": "string"
-            },
-            {
-              "name": "holder",
-              "type": "address",
-              "internalType": "address"
-            },
-            {
-              "name": "expiry",
-              "type": "uint64",
-              "internalType": "uint64"
-            },
-            {
-              "name": "annualRenewalPrice",
-              "type": "uint256",
-              "internalType": "uint256"
-            },
-            {
-              "name": "records",
-              "type": "tuple[]",
-              "internalType": "struct ISharedNameRegistryV5.ImportedRecord[]",
-              "components": [
-                {
-                  "name": "key",
-                  "type": "bytes32",
-                  "internalType": "bytes32"
-                },
-                {
-                  "name": "value",
-                  "type": "bytes",
-                  "internalType": "bytes"
-                }
-              ]
-            }
-          ]
+          "name": "label",
+          "type": "string",
+          "internalType": "string"
+        },
+        {
+          "name": "recipient",
+          "type": "address",
+          "internalType": "address"
         }
       ],
-      "outputs": [],
+      "outputs": [
+        {
+          "name": "tokenId",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
       "stateMutability": "nonpayable"
     },
     {
@@ -944,6 +1132,25 @@
         },
         {
           "name": "operator",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bool",
+          "internalType": "bool"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "isChecker",
+      "inputs": [
+        {
+          "name": "checker",
           "type": "address",
           "internalType": "address"
         }
@@ -1052,6 +1259,25 @@
     },
     {
       "type": "function",
+      "name": "lockedRoyaltyBps",
+      "inputs": [
+        {
+          "name": "tokenId",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint16",
+          "internalType": "uint16"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
       "name": "name",
       "inputs": [],
       "outputs": [
@@ -1146,6 +1372,259 @@
     },
     {
       "type": "function",
+      "name": "openNamespace",
+      "inputs": [
+        {
+          "name": "tld",
+          "type": "string",
+          "internalType": "string"
+        },
+        {
+          "name": "att",
+          "type": "tuple",
+          "internalType": "struct ISharedNameRegistryV5.NamespaceAttestation",
+          "components": [
+            {
+              "name": "action",
+              "type": "uint8",
+              "internalType": "enum ISharedNameRegistryV5.AttestationAction"
+            },
+            {
+              "name": "namespaceId",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "controller",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "authorizationHash",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "evidenceHash",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "observedAt",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "validUntil",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "submitBy",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "checkerEpoch",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "expectedRevision",
+              "type": "uint64",
+              "internalType": "uint64"
+            }
+          ]
+        },
+        {
+          "name": "checkerSigs",
+          "type": "bytes[]",
+          "internalType": "bytes[]"
+        },
+        {
+          "name": "config",
+          "type": "tuple",
+          "internalType": "struct ISharedNameRegistryV5.OpenConfig",
+          "components": [
+            {
+              "name": "operator",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "payee",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "maxPirateFeeBps",
+              "type": "uint16",
+              "internalType": "uint16"
+            },
+            {
+              "name": "royaltyBps",
+              "type": "uint16",
+              "internalType": "uint16"
+            },
+            {
+              "name": "totalClaimLimit",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "minFreeLabelLength",
+              "type": "uint8",
+              "internalType": "uint8"
+            },
+            {
+              "name": "lengthPrices",
+              "type": "tuple[]",
+              "internalType": "struct ISharedNameRegistryV5.PriceTier[]",
+              "components": [
+                {
+                  "name": "primaryPrice",
+                  "type": "uint256",
+                  "internalType": "uint256"
+                },
+                {
+                  "name": "annualRenewalPrice",
+                  "type": "uint256",
+                  "internalType": "uint256"
+                }
+              ]
+            },
+            {
+              "name": "premiumPrices",
+              "type": "tuple[]",
+              "internalType": "struct ISharedNameRegistryV5.LabelPrice[]",
+              "components": [
+                {
+                  "name": "label",
+                  "type": "string",
+                  "internalType": "string"
+                },
+                {
+                  "name": "primaryPrice",
+                  "type": "uint256",
+                  "internalType": "uint256"
+                },
+                {
+                  "name": "annualRenewalPrice",
+                  "type": "uint256",
+                  "internalType": "uint256"
+                }
+              ]
+            },
+            {
+              "name": "reservations",
+              "type": "tuple[]",
+              "internalType": "struct ISharedNameRegistryV5.InitialReservation[]",
+              "components": [
+                {
+                  "name": "label",
+                  "type": "string",
+                  "internalType": "string"
+                },
+                {
+                  "name": "claimant",
+                  "type": "address",
+                  "internalType": "address"
+                }
+              ]
+            },
+            {
+              "name": "enableScope",
+              "type": "bool",
+              "internalType": "bool"
+            },
+            {
+              "name": "initialScope",
+              "type": "tuple",
+              "internalType": "struct ISharedNameRegistryV5.InitialScope",
+              "components": [
+                {
+                  "name": "authorization",
+                  "type": "tuple",
+                  "internalType": "struct ISharedNameRegistryV5.ScopeAuthorization",
+                  "components": [
+                    {
+                      "name": "namespaceId",
+                      "type": "bytes32",
+                      "internalType": "bytes32"
+                    },
+                    {
+                      "name": "communityId",
+                      "type": "bytes32",
+                      "internalType": "bytes32"
+                    },
+                    {
+                      "name": "installationId",
+                      "type": "bytes32",
+                      "internalType": "bytes32"
+                    },
+                    {
+                      "name": "controller",
+                      "type": "address",
+                      "internalType": "address"
+                    },
+                    {
+                      "name": "namespaceAuthorizationHash",
+                      "type": "bytes32",
+                      "internalType": "bytes32"
+                    },
+                    {
+                      "name": "namespaceAuthorizationRevision",
+                      "type": "uint64",
+                      "internalType": "uint64"
+                    },
+                    {
+                      "name": "evidenceHash",
+                      "type": "bytes32",
+                      "internalType": "bytes32"
+                    }
+                  ]
+                },
+                {
+                  "name": "submitter",
+                  "type": "address",
+                  "internalType": "address"
+                },
+                {
+                  "name": "grantSigner",
+                  "type": "address",
+                  "internalType": "address"
+                },
+                {
+                  "name": "totalClaimLimit",
+                  "type": "uint64",
+                  "internalType": "uint64"
+                }
+              ]
+            },
+            {
+              "name": "issuanceEnabled",
+              "type": "bool",
+              "internalType": "bool"
+            },
+            {
+              "name": "salesEnabled",
+              "type": "bool",
+              "internalType": "bool"
+            }
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
       "name": "owedBalance",
       "inputs": [
         {
@@ -1184,6 +1663,76 @@
     },
     {
       "type": "function",
+      "name": "pauseNamespace",
+      "inputs": [
+        {
+          "name": "att",
+          "type": "tuple",
+          "internalType": "struct ISharedNameRegistryV5.NamespaceAttestation",
+          "components": [
+            {
+              "name": "action",
+              "type": "uint8",
+              "internalType": "enum ISharedNameRegistryV5.AttestationAction"
+            },
+            {
+              "name": "namespaceId",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "controller",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "authorizationHash",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "evidenceHash",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "observedAt",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "validUntil",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "submitBy",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "checkerEpoch",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "expectedRevision",
+              "type": "uint64",
+              "internalType": "uint64"
+            }
+          ]
+        },
+        {
+          "name": "checkerSigs",
+          "type": "bytes[]",
+          "internalType": "bytes[]"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
       "name": "paymentToken",
       "inputs": [],
       "outputs": [
@@ -1204,6 +1753,43 @@
           "name": "",
           "type": "address",
           "internalType": "address"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "pendingCheckerAdd",
+      "inputs": [
+        {
+          "name": "checker",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint64",
+          "internalType": "uint64"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "pendingLowerThreshold",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "threshold",
+          "type": "uint8",
+          "internalType": "uint8"
+        },
+        {
+          "name": "readyAt",
+          "type": "uint64",
+          "internalType": "uint64"
         }
       ],
       "stateMutability": "view"
@@ -1351,6 +1937,32 @@
     },
     {
       "type": "function",
+      "name": "proposeAddChecker",
+      "inputs": [
+        {
+          "name": "checker",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "proposeLowerThreshold",
+      "inputs": [
+        {
+          "name": "newThreshold",
+          "type": "uint8",
+          "internalType": "uint8"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
       "name": "proposeNamespaceOperator",
       "inputs": [
         {
@@ -1360,6 +1972,24 @@
         },
         {
           "name": "newOperator",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "proposeSuccessor",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        },
+        {
+          "name": "successor_",
           "type": "address",
           "internalType": "address"
         }
@@ -1442,6 +2072,11 @@
               "name": "annualRenewalPrice",
               "type": "uint256",
               "internalType": "uint256"
+            },
+            {
+              "name": "royaltyBps",
+              "type": "uint16",
+              "internalType": "uint16"
             },
             {
               "name": "namespaceClaimsRemaining",
@@ -1550,6 +2185,11 @@
               "internalType": "uint16"
             },
             {
+              "name": "royaltyBps",
+              "type": "uint16",
+              "internalType": "uint16"
+            },
+            {
               "name": "payee",
               "type": "address",
               "internalType": "address"
@@ -1571,42 +2211,97 @@
     },
     {
       "type": "function",
+      "name": "raiseCheckerThreshold",
+      "inputs": [
+        {
+          "name": "newThreshold",
+          "type": "uint8",
+          "internalType": "uint8"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
       "name": "rebindNamespace",
       "inputs": [
         {
-          "name": "namespaceId",
-          "type": "bytes32",
-          "internalType": "bytes32"
+          "name": "att",
+          "type": "tuple",
+          "internalType": "struct ISharedNameRegistryV5.NamespaceAttestation",
+          "components": [
+            {
+              "name": "action",
+              "type": "uint8",
+              "internalType": "enum ISharedNameRegistryV5.AttestationAction"
+            },
+            {
+              "name": "namespaceId",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "controller",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "authorizationHash",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "evidenceHash",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "observedAt",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "validUntil",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "submitBy",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "checkerEpoch",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "expectedRevision",
+              "type": "uint64",
+              "internalType": "uint64"
+            }
+          ]
         },
         {
-          "name": "authorizationHash",
-          "type": "bytes32",
-          "internalType": "bytes32"
+          "name": "checkerSigs",
+          "type": "bytes[]",
+          "internalType": "bytes[]"
         },
         {
-          "name": "evidenceHash",
-          "type": "bytes32",
-          "internalType": "bytes32"
-        },
-        {
-          "name": "observedAt",
-          "type": "uint64",
-          "internalType": "uint64"
-        },
-        {
-          "name": "validUntil",
-          "type": "uint64",
-          "internalType": "uint64"
-        },
-        {
-          "name": "issuanceEnabled",
-          "type": "bool",
-          "internalType": "bool"
+          "name": "newOperator",
+          "type": "address",
+          "internalType": "address"
         },
         {
           "name": "newPayee",
           "type": "address",
           "internalType": "address"
+        },
+        {
+          "name": "resetAnnualRenewalPrice",
+          "type": "uint256",
+          "internalType": "uint256"
         }
       ],
       "outputs": [],
@@ -1679,56 +2374,70 @@
       "name": "refreshNamespace",
       "inputs": [
         {
-          "name": "namespaceId",
-          "type": "bytes32",
-          "internalType": "bytes32"
+          "name": "att",
+          "type": "tuple",
+          "internalType": "struct ISharedNameRegistryV5.NamespaceAttestation",
+          "components": [
+            {
+              "name": "action",
+              "type": "uint8",
+              "internalType": "enum ISharedNameRegistryV5.AttestationAction"
+            },
+            {
+              "name": "namespaceId",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "controller",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "authorizationHash",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "evidenceHash",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "observedAt",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "validUntil",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "submitBy",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "checkerEpoch",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "expectedRevision",
+              "type": "uint64",
+              "internalType": "uint64"
+            }
+          ]
         },
         {
-          "name": "authorizationHash",
-          "type": "bytes32",
-          "internalType": "bytes32"
-        },
-        {
-          "name": "evidenceHash",
-          "type": "bytes32",
-          "internalType": "bytes32"
-        },
-        {
-          "name": "observedAt",
-          "type": "uint64",
-          "internalType": "uint64"
-        },
-        {
-          "name": "validUntil",
-          "type": "uint64",
-          "internalType": "uint64"
-        },
-        {
-          "name": "expectedRevision",
-          "type": "uint64",
-          "internalType": "uint64"
-        },
-        {
-          "name": "expectedFreshnessVersion",
-          "type": "uint64",
-          "internalType": "uint64"
+          "name": "checkerSigs",
+          "type": "bytes[]",
+          "internalType": "bytes[]"
         }
       ],
       "outputs": [],
       "stateMutability": "nonpayable"
-    },
-    {
-      "type": "function",
-      "name": "refresher",
-      "inputs": [],
-      "outputs": [
-        {
-          "name": "",
-          "type": "address",
-          "internalType": "address"
-        }
-      ],
-      "stateMutability": "view"
     },
     {
       "type": "function",
@@ -1765,6 +2474,11 @@
           "internalType": "uint256"
         },
         {
+          "name": "maxRoyaltyBps",
+          "type": "uint16",
+          "internalType": "uint16"
+        },
+        {
           "name": "deadline",
           "type": "uint256",
           "internalType": "uint256"
@@ -1775,55 +2489,6 @@
           "name": "tokenId",
           "type": "uint256",
           "internalType": "uint256"
-        }
-      ],
-      "stateMutability": "nonpayable"
-    },
-    {
-      "type": "function",
-      "name": "registerNamespace",
-      "inputs": [
-        {
-          "name": "tld",
-          "type": "string",
-          "internalType": "string"
-        },
-        {
-          "name": "migrationRequired",
-          "type": "bool",
-          "internalType": "bool"
-        },
-        {
-          "name": "operator_",
-          "type": "address",
-          "internalType": "address"
-        },
-        {
-          "name": "payee_",
-          "type": "address",
-          "internalType": "address"
-        },
-        {
-          "name": "pirateFeeBps_",
-          "type": "uint16",
-          "internalType": "uint16"
-        },
-        {
-          "name": "maxAuthorityLifetime_",
-          "type": "uint64",
-          "internalType": "uint64"
-        },
-        {
-          "name": "initialAnnualRenewalPrice_",
-          "type": "uint256",
-          "internalType": "uint256"
-        }
-      ],
-      "outputs": [
-        {
-          "name": "namespaceId",
-          "type": "bytes32",
-          "internalType": "bytes32"
         }
       ],
       "stateMutability": "nonpayable"
@@ -1846,6 +2511,19 @@
         }
       ],
       "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "removeChecker",
+      "inputs": [
+        {
+          "name": "checker",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
     },
     {
       "type": "function",
@@ -2015,6 +2693,35 @@
     },
     {
       "type": "function",
+      "name": "royaltyInfo",
+      "inputs": [
+        {
+          "name": "tokenId",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "salePrice",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "receiver",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "royaltyAmount",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
       "name": "safeTransferFrom",
       "inputs": [
         {
@@ -2099,6 +2806,11 @@
               "name": "salesEnabled",
               "type": "bool",
               "internalType": "bool"
+            },
+            {
+              "name": "royaltyBps",
+              "type": "uint16",
+              "internalType": "uint16"
             }
           ]
         }
@@ -2291,6 +3003,19 @@
     },
     {
       "type": "function",
+      "name": "setDefaultPirateFeeBps",
+      "inputs": [
+        {
+          "name": "newDefaultFeeBps",
+          "type": "uint16",
+          "internalType": "uint16"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
       "name": "setLengthPrices",
       "inputs": [
         {
@@ -2314,24 +3039,6 @@
               "internalType": "uint256"
             }
           ]
-        }
-      ],
-      "outputs": [],
-      "stateMutability": "nonpayable"
-    },
-    {
-      "type": "function",
-      "name": "setMaxAuthorityLifetime",
-      "inputs": [
-        {
-          "name": "namespaceId",
-          "type": "bytes32",
-          "internalType": "bytes32"
-        },
-        {
-          "name": "maxLifetime",
-          "type": "uint64",
-          "internalType": "uint64"
         }
       ],
       "outputs": [],
@@ -2375,7 +3082,7 @@
           "internalType": "address"
         },
         {
-          "name": "newAnnualRenewalPrice",
+          "name": "resetAnnualRenewalPrice",
           "type": "uint256",
           "internalType": "uint256"
         },
@@ -2502,19 +3209,6 @@
     },
     {
       "type": "function",
-      "name": "setRefresher",
-      "inputs": [
-        {
-          "name": "newRefresher",
-          "type": "address",
-          "internalType": "address"
-        }
-      ],
-      "outputs": [],
-      "stateMutability": "nonpayable"
-    },
-    {
-      "type": "function",
       "name": "setReservations",
       "inputs": [
         {
@@ -2531,6 +3225,24 @@
           "name": "claimants",
           "type": "address[]",
           "internalType": "address[]"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "setRoyaltyBps",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        },
+        {
+          "name": "royaltyBps",
+          "type": "uint16",
+          "internalType": "uint16"
         }
       ],
       "outputs": [],
@@ -2605,6 +3317,42 @@
           "name": "",
           "type": "uint8",
           "internalType": "enum ISharedNameRegistryV5.Status"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "successor",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "tuple",
+          "internalType": "struct ISharedNameRegistryV5.SuccessorState",
+          "components": [
+            {
+              "name": "active",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "pending",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "activateAfter",
+              "type": "uint64",
+              "internalType": "uint64"
+            }
+          ]
         }
       ],
       "stateMutability": "view"
@@ -2949,6 +3697,140 @@
     },
     {
       "type": "event",
+      "name": "CheckerAddCancelled",
+      "inputs": [
+        {
+          "name": "checker",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "CheckerAddProposed",
+      "inputs": [
+        {
+          "name": "checker",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "readyAt",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "uint64"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "CheckerAdded",
+      "inputs": [
+        {
+          "name": "checker",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "checkerEpoch",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "uint64"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "CheckerRemoved",
+      "inputs": [
+        {
+          "name": "checker",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "checkerEpoch",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "uint64"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "CheckerThresholdChanged",
+      "inputs": [
+        {
+          "name": "newThreshold",
+          "type": "uint8",
+          "indexed": false,
+          "internalType": "uint8"
+        },
+        {
+          "name": "checkerEpoch",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "uint64"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "CheckerThresholdLowerCancelled",
+      "inputs": [
+        {
+          "name": "cancelledThreshold",
+          "type": "uint8",
+          "indexed": false,
+          "internalType": "uint8"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "CheckerThresholdLowerProposed",
+      "inputs": [
+        {
+          "name": "newThreshold",
+          "type": "uint8",
+          "indexed": false,
+          "internalType": "uint8"
+        },
+        {
+          "name": "readyAt",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "uint64"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "DefaultPirateFeeBpsChanged",
+      "inputs": [
+        {
+          "name": "newDefaultFeeBps",
+          "type": "uint16",
+          "indexed": false,
+          "internalType": "uint16"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
       "name": "EIP712DomainChanged",
       "inputs": [],
       "anonymous": false
@@ -3022,6 +3904,12 @@
           "type": "uint256",
           "indexed": false,
           "internalType": "uint256"
+        },
+        {
+          "name": "royaltyBps",
+          "type": "uint16",
+          "indexed": false,
+          "internalType": "uint16"
         }
       ],
       "anonymous": false
@@ -3065,25 +3953,6 @@
     },
     {
       "type": "event",
-      "name": "MaxAuthorityLifetimeSet",
-      "inputs": [
-        {
-          "name": "namespaceId",
-          "type": "bytes32",
-          "indexed": true,
-          "internalType": "bytes32"
-        },
-        {
-          "name": "maxAuthorityLifetime",
-          "type": "uint64",
-          "indexed": false,
-          "internalType": "uint64"
-        }
-      ],
-      "anonymous": false
-    },
-    {
-      "type": "event",
       "name": "MetadataUpdate",
       "inputs": [
         {
@@ -3097,44 +3966,13 @@
     },
     {
       "type": "event",
-      "name": "MigrationCompleted",
+      "name": "NameGifted",
       "inputs": [
         {
           "name": "namespaceId",
           "type": "bytes32",
           "indexed": true,
           "internalType": "bytes32"
-        },
-        {
-          "name": "migrationManifestHash",
-          "type": "bytes32",
-          "indexed": true,
-          "internalType": "bytes32"
-        }
-      ],
-      "anonymous": false
-    },
-    {
-      "type": "event",
-      "name": "NameImported",
-      "inputs": [
-        {
-          "name": "namespaceId",
-          "type": "bytes32",
-          "indexed": true,
-          "internalType": "bytes32"
-        },
-        {
-          "name": "nameKey",
-          "type": "bytes32",
-          "indexed": true,
-          "internalType": "bytes32"
-        },
-        {
-          "name": "label",
-          "type": "string",
-          "indexed": false,
-          "internalType": "string"
         },
         {
           "name": "tokenId",
@@ -3143,28 +3981,16 @@
           "internalType": "uint256"
         },
         {
-          "name": "generation",
-          "type": "uint64",
-          "indexed": false,
-          "internalType": "uint64"
-        },
-        {
-          "name": "holder",
+          "name": "recipient",
           "type": "address",
-          "indexed": false,
+          "indexed": true,
           "internalType": "address"
         },
         {
-          "name": "expiry",
-          "type": "uint64",
+          "name": "operator",
+          "type": "address",
           "indexed": false,
-          "internalType": "uint64"
-        },
-        {
-          "name": "annualRenewalPrice",
-          "type": "uint256",
-          "indexed": false,
-          "internalType": "uint256"
+          "internalType": "address"
         }
       ],
       "anonymous": false
@@ -3234,10 +4060,65 @@
           "internalType": "uint256"
         },
         {
+          "name": "royaltyBps",
+          "type": "uint16",
+          "indexed": false,
+          "internalType": "uint16"
+        },
+        {
           "name": "cost",
           "type": "uint256",
           "indexed": false,
           "internalType": "uint256"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "NamespaceOpened",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "bytes32"
+        },
+        {
+          "name": "tld",
+          "type": "string",
+          "indexed": false,
+          "internalType": "string"
+        },
+        {
+          "name": "controller",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "operator",
+          "type": "address",
+          "indexed": false,
+          "internalType": "address"
+        },
+        {
+          "name": "payee",
+          "type": "address",
+          "indexed": false,
+          "internalType": "address"
+        },
+        {
+          "name": "pirateFeeBps",
+          "type": "uint16",
+          "indexed": false,
+          "internalType": "uint16"
+        },
+        {
+          "name": "royaltyBps",
+          "type": "uint16",
+          "indexed": false,
+          "internalType": "uint16"
         }
       ],
       "anonymous": false
@@ -3334,7 +4215,7 @@
           "internalType": "address"
         },
         {
-          "name": "annualRenewalPrice",
+          "name": "resetAnnualRenewalPrice",
           "type": "uint256",
           "indexed": false,
           "internalType": "uint256"
@@ -3381,6 +4262,37 @@
     },
     {
       "type": "event",
+      "name": "NamespacePaused",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "bytes32"
+        },
+        {
+          "name": "evidenceHash",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "bytes32"
+        },
+        {
+          "name": "observedAt",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "uint64"
+        },
+        {
+          "name": "revision",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "uint64"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
       "name": "NamespacePayeeSet",
       "inputs": [
         {
@@ -3400,7 +4312,7 @@
     },
     {
       "type": "event",
-      "name": "NamespaceRegistered",
+      "name": "NamespaceRebound",
       "inputs": [
         {
           "name": "namespaceId",
@@ -3409,46 +4321,22 @@
           "internalType": "bytes32"
         },
         {
-          "name": "tld",
-          "type": "string",
-          "indexed": false,
-          "internalType": "string"
-        },
-        {
-          "name": "migrationRequired",
-          "type": "bool",
-          "indexed": false,
-          "internalType": "bool"
-        },
-        {
-          "name": "operator",
+          "name": "newController",
           "type": "address",
-          "indexed": false,
+          "indexed": true,
           "internalType": "address"
         },
         {
-          "name": "payee",
-          "type": "address",
+          "name": "authorizationHash",
+          "type": "bytes32",
           "indexed": false,
-          "internalType": "address"
+          "internalType": "bytes32"
         },
         {
-          "name": "pirateFeeBps",
-          "type": "uint16",
-          "indexed": false,
-          "internalType": "uint16"
-        },
-        {
-          "name": "maxAuthorityLifetime",
+          "name": "revision",
           "type": "uint64",
           "indexed": false,
           "internalType": "uint64"
-        },
-        {
-          "name": "annualRenewalPrice",
-          "type": "uint256",
-          "indexed": false,
-          "internalType": "uint256"
         }
       ],
       "anonymous": false
@@ -3642,19 +4530,6 @@
     },
     {
       "type": "event",
-      "name": "RefresherChanged",
-      "inputs": [
-        {
-          "name": "refresher",
-          "type": "address",
-          "indexed": true,
-          "internalType": "address"
-        }
-      ],
-      "anonymous": false
-    },
-    {
-      "type": "event",
       "name": "Renewed",
       "inputs": [
         {
@@ -3748,6 +4623,31 @@
           "type": "uint256",
           "indexed": false,
           "internalType": "uint256"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "RoyaltyBpsSet",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "bytes32"
+        },
+        {
+          "name": "royaltyBps",
+          "type": "uint16",
+          "indexed": false,
+          "internalType": "uint16"
+        },
+        {
+          "name": "policyRevision",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "uint64"
         }
       ],
       "anonymous": false
@@ -3927,6 +4827,69 @@
     },
     {
       "type": "event",
+      "name": "SuccessorActivated",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "bytes32"
+        },
+        {
+          "name": "successor",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "SuccessorProposalCleared",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "bytes32"
+        },
+        {
+          "name": "successor",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "SuccessorProposed",
+      "inputs": [
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "bytes32"
+        },
+        {
+          "name": "successor",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "activateAfter",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "uint64"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
       "name": "Swept",
       "inputs": [
         {
@@ -3940,6 +4903,43 @@
           "type": "uint256",
           "indexed": false,
           "internalType": "uint256"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "TokenExported",
+      "inputs": [
+        {
+          "name": "tokenId",
+          "type": "uint256",
+          "indexed": true,
+          "internalType": "uint256"
+        },
+        {
+          "name": "namespaceId",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "bytes32"
+        },
+        {
+          "name": "successor",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "holder",
+          "type": "address",
+          "indexed": false,
+          "internalType": "address"
+        },
+        {
+          "name": "recordVersion",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "uint64"
         }
       ],
       "anonymous": false
@@ -4003,7 +5003,17 @@
     },
     {
       "type": "error",
+      "name": "AttestationExpired",
+      "inputs": []
+    },
+    {
+      "type": "error",
       "name": "AuthorityUnavailable",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "CheckerEpochMismatch",
       "inputs": []
     },
     {
@@ -4026,6 +5036,33 @@
       "type": "error",
       "name": "DeadlinePassed",
       "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "ECDSAInvalidSignature",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "ECDSAInvalidSignatureLength",
+      "inputs": [
+        {
+          "name": "length",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "ECDSAInvalidSignatureS",
+      "inputs": [
+        {
+          "name": "s",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ]
     },
     {
       "type": "error",
@@ -4132,7 +5169,38 @@
     },
     {
       "type": "error",
+      "name": "ExportFailed",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "FeeAboveMax",
+      "inputs": [
+        {
+          "name": "feeBps",
+          "type": "uint16",
+          "internalType": "uint16"
+        },
+        {
+          "name": "maxFeeBps",
+          "type": "uint16",
+          "internalType": "uint16"
+        }
+      ]
+    },
+    {
+      "type": "error",
       "name": "GrantExpired",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "InsufficientCheckerSignatures",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "InvalidAttestation",
       "inputs": []
     },
     {
@@ -4177,13 +5245,19 @@
     },
     {
       "type": "error",
-      "name": "MigrationRequired",
+      "name": "NamespaceAlreadyExists",
       "inputs": []
     },
     {
       "type": "error",
-      "name": "NamespaceAlreadyOpened",
-      "inputs": []
+      "name": "NamespaceMoved",
+      "inputs": [
+        {
+          "name": "successor",
+          "type": "address",
+          "internalType": "address"
+        }
+      ]
     },
     {
       "type": "error",
@@ -4203,6 +5277,17 @@
           "name": "tokenId",
           "type": "uint256",
           "internalType": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "NotExportable",
+      "inputs": [
+        {
+          "name": "status",
+          "type": "uint8",
+          "internalType": "enum ISharedNameRegistryV5.Status"
         }
       ]
     },
@@ -4292,6 +5377,22 @@
     },
     {
       "type": "error",
+      "name": "RoyaltyAboveMax",
+      "inputs": [
+        {
+          "name": "royaltyBps",
+          "type": "uint16",
+          "internalType": "uint16"
+        },
+        {
+          "name": "maxRoyaltyBps",
+          "type": "uint16",
+          "internalType": "uint16"
+        }
+      ]
+    },
+    {
+      "type": "error",
       "name": "SafeERC20FailedOperation",
       "inputs": [
         {
@@ -4324,8 +5425,29 @@
     },
     {
       "type": "error",
+      "name": "SuccessorAlreadyActive",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "SuccessorUnavailable",
+      "inputs": []
+    },
+    {
+      "type": "error",
       "name": "TermTooLong",
       "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "TimelockActive",
+      "inputs": [
+        {
+          "name": "readyAt",
+          "type": "uint64",
+          "internalType": "uint64"
+        }
+      ]
     },
     {
       "type": "error",

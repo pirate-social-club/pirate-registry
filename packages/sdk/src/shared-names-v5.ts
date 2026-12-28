@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { getAddress, hashTypedData, type Abi, type Address, type Hex } from 'viem';
 import { requireCanonicalSharedLabelV5 } from '../../resolver/src/shared-keys-v5.ts';
 
-const MAX_AUTHORITY_LIFETIME = 730n * 86400n;
+const MAX_AUTHORITY_LIFETIME = 30n * 86400n;
 
 /** Launch default annual renewal rate (~$0.10/year) in a dollar-denominated
  * ERC-20 payment token's native units, using explicit token decimals (no
@@ -13,6 +13,18 @@ export function launchDefaultAnnualRenewalPrice(tokenDecimals: number): bigint {
   return 10n ** BigInt(tokenDecimals - 1);
 }
 
+export interface NamespaceAttestationV5 {
+  action: number;
+  namespaceId: Hex;
+  controller: Address;
+  authorizationHash: Hex;
+  evidenceHash: Hex;
+  observedAt: bigint;
+  validUntil: bigint;
+  submitBy: bigint;
+  checkerEpoch: bigint;
+  expectedRevision: bigint;
+}
 export interface ScopeAuthorizationV5 {
   namespaceId: Hex;
   communityId: Hex;
@@ -66,17 +78,15 @@ export interface SharedV5QuoteSnapshot {
   label: string;
   block: { tag: 'safe'; number: bigint; hash: Hex; timestamp: bigint };
   authority: {
+    controller: Address;
     authorizationHash: Hex;
     evidenceHash: Hex;
     observedAt: bigint;
     validUntil: bigint;
-    maxAuthorityLifetime: bigint;
     revision: bigint;
     freshnessVersion: bigint;
-    migrationRequired: boolean;
     issuanceEnabled: boolean;
     opened: boolean;
-    migrationManifestHash: Hex;
   };
   externalValidUntil: {
     namespace: bigint;
@@ -94,6 +104,7 @@ export interface SharedV5QuoteSnapshot {
     paidPrice: bigint;
     renewalToken: Address;
     annualRenewalPrice: bigint;
+    royaltyBps: number;
     namespaceClaimsRemaining: bigint;
     scopeClaimsRemaining: bigint;
     minFreeLabelLength: number;
@@ -155,6 +166,22 @@ function domain(source: SharedV5SourceSelection) {
     verifyingContract: getAddress(source.registry),
   };
 }
+export function attestationTypedDataV5(abi: Abi, source: SharedV5SourceSelection,
+  attestation: NamespaceAttestationV5) {
+  selected(abi, source);
+  const fields = tupleFields(abi, 'attestationHash', [
+    'action', 'namespaceId', 'controller', 'authorizationHash', 'evidenceHash',
+    'observedAt', 'validUntil', 'submitBy', 'checkerEpoch', 'expectedRevision',
+  ], 1);
+  return {
+    domain: domain(source), primaryType: 'NamespaceAttestation' as const,
+    types: { NamespaceAttestation: fields },
+    message: {
+      ...attestation,
+      controller: getAddress(attestation.controller),
+    },
+  };
+}
 export function scopeAuthorizationTypedDataV5(abi: Abi, source: SharedV5SourceSelection,
   authorization: ScopeAuthorizationV5) {
   selected(abi, source);
@@ -211,7 +238,8 @@ export function prepareSharedClaimV5(abi: Abi, source: SharedV5SourceSelection,
   uint64(block.timestamp);
   requireV5(now >= block.timestamp, 'v5_clock');
   const authorizationHash = hashTypedData(scopeAuthorizationTypedDataV5(abi, source, authorization));
-  for (const value of [authority.observedAt, authority.validUntil, authority.maxAuthorityLifetime]) uint64(value);
+  nonzeroAddress(authority.controller);
+  for (const value of [authority.observedAt, authority.validUntil]) uint64(value);
   nonzero32(authority.evidenceHash);
   for (const value of [scope.revision, scope.namespaceAuthorizationRevision, quote.generation, quote.authorityRevision,
     quote.policyRevision, authority.revision, authority.freshnessVersion]) uint64(value, true);
@@ -219,10 +247,9 @@ export function prepareSharedClaimV5(abi: Abi, source: SharedV5SourceSelection,
   const minLen = Number(quote.minFreeLabelLength);
   requireV5(Number.isInteger(minLen) && minLen >= 1 && minLen <= 63, 'v5_policy');
   requireV5(visLen >= minLen, 'v5_not_free');
-  requireV5(authority.issuanceEnabled && !authority.migrationRequired && authority.validUntil > now
+  requireV5(authority.issuanceEnabled && authority.validUntil > now
     && externalValidUntil.namespace > now
     && authority.observedAt <= block.timestamp && authority.validUntil > authority.observedAt
-    && authority.maxAuthorityLifetime > 0n && authority.maxAuthorityLifetime <= MAX_AUTHORITY_LIFETIME
     && authority.validUntil - authority.observedAt <= MAX_AUTHORITY_LIFETIME,
     'v5_authority_unavailable');
   requireV5(scope.enabled && externalValidUntil.scope > now, 'v5_scope_unavailable');
@@ -243,6 +270,8 @@ export function prepareSharedClaimV5(abi: Abi, source: SharedV5SourceSelection,
     || getAddress(quote.reservedFor) === recipient, 'v5_reserved');
   nonzeroAddress(quote.renewalToken);
   requireV5(quote.annualRenewalPrice >= 0n && quote.annualRenewalPrice < (1n << 128n), 'v5_renewal_terms');
+  const royaltyBps = Number(quote.royaltyBps);
+  requireV5(Number.isInteger(royaltyBps) && royaltyBps >= 0 && royaltyBps <= 10_000, 'v5_royalty_terms');
   const budgets = [timing.signingMarginSeconds, timing.inclusionMarginSeconds];
   const total = budgets.reduce((sum, value) => sum + value, 0);
   requireV5(budgets.every(value => Number.isSafeInteger(value) && value > 0) && total <= 900, 'v5_timing');
@@ -263,7 +292,7 @@ export function prepareSharedClaimV5(abi: Abi, source: SharedV5SourceSelection,
     source: Object.freeze({ ...source }), authorization: Object.freeze({ ...authorization }), claim,
     requestHash: hashTypedData(claimTypedDataV5(abi, source, claim)),
     quoteBlock: Object.freeze({ ...block }), renewalToken: getAddress(quote.renewalToken),
-    annualRenewalPrice: quote.annualRenewalPrice, authorityValidUntil: authority.validUntil,
+    annualRenewalPrice: quote.annualRenewalPrice, royaltyBps, authorityValidUntil: authority.validUntil,
     verifiedValidUntil,
     externalValidUntil: Object.freeze({ ...externalValidUntil }),
     grantSigner: getAddress(scope.grantSigner),

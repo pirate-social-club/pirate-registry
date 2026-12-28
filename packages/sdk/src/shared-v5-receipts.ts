@@ -45,6 +45,7 @@ interface ClaimEvent {
   recipient: Address;
   expiry: bigint;
   annualRenewalPrice: bigint;
+  royaltyBps: number;
 }
 
 /** Verify historical consumption independently of current HNS and ownership.
@@ -106,7 +107,7 @@ export async function reconcileSharedClaimV5(options: SharedV5SourceOptions,
       && encodeFunctionData({ abi, functionName: 'claimFreeName', args: [c, grant] }) === calldata,
       'digest_mismatch', 'original signed V5 calldata differs');
   }
-  const recorded = await reader.read(source.registry, abi, 'claimReceipt', [c.communityId, c.requestId]) as {
+  const recorded = await reader.read(source.registry, abi, 'claimReceipt', [c.namespaceId, c.communityId, c.requestId]) as {
     requestHash: Hex; tokenId: bigint; blockNumber: bigint;
   };
   const provenance = {
@@ -151,7 +152,8 @@ export async function reconcileSharedClaimV5(options: SharedV5SourceOptions,
     && args.tokenId === tokenId && args.generation === c.generation && args.label === c.label
     && getAddress(args.recipient) === getAddress(c.recipient)
     && args.expiry === claimBlock.timestamp + 365n * 24n * 60n * 60n
-    && args.annualRenewalPrice === op.annualRenewalPrice,
+    && args.annualRenewalPrice === op.annualRenewalPrice
+    && Number(args.royaltyBps) === op.royaltyBps,
     'receipt_mismatch', 'V5 claim event differs from retained original');
   const receipt = await reader.client.getTransactionReceipt({ hash: event.transactionHash });
   requireShared(receipt.status === 'success' && receipt.transactionHash === event.transactionHash
@@ -171,7 +173,8 @@ export async function reconcileSharedClaimV5(options: SharedV5SourceOptions,
     transactionHashChanged: signed !== undefined && signed.hash !== receipt.transactionHash,
     original: {
       tokenId, generation: c.generation, recipient: getAddress(c.recipient), expiry: args.expiry,
-      annualRenewalPrice: args.annualRenewalPrice, renewalToken: source.constructor.paymentToken,
+      annualRenewalPrice: args.annualRenewalPrice, royaltyBps: Number(args.royaltyBps),
+      renewalToken: source.constructor.paymentToken,
     },
     claimBlock: { number: recorded.blockNumber, hash: claimBlock.hash }, resolutionEligibility: 'not-checked' as const,
   };

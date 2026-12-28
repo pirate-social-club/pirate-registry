@@ -15,7 +15,7 @@ type Verified = Awaited<ReturnType<typeof verifySharedSourceV5>>;
 type AuthorityV5 = SharedV5QuoteSnapshot['authority'] & { tld: string };
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const ZERO_DIGEST = '0x' + '0'.repeat(64);
-const MAX_AUTHORITY_LIFETIME = 730n * 86400n;
+const MAX_AUTHORITY_LIFETIME = 30n * 86400n;
 
 export interface V5NamespaceContext {
   tld: string;
@@ -60,7 +60,6 @@ async function resolutionNamespaceContext(v: Verified, tld: string, proofs: V5Na
   const namespaceId = sharedNamespaceIdForV5(tld);
   const authority = await read<AuthorityV5>(v, 'authority', [namespaceId]);
   requireShared(authority.tld === tld, 'namespace_mismatch', 'registry namespace differs');
-  requireShared(!authority.migrationRequired, 'migration_required', 'namespace requires explicit migration');
   requireShared(authority.revision > 0n && authority.authorizationHash !== ZERO_DIGEST,
     'authority_stale', 'V5 namespace has never been attested');
   const block = v.reader.block;
@@ -79,16 +78,13 @@ async function resolutionNamespaceContext(v: Verified, tld: string, proofs: V5Na
   };
 }
 
-/** Issuance preflight requires both fresh on-chain authority attestation and
- * fresh external namespace proof. Lowering `maxAuthorityLifetime` governs
- * future observations only, so an already-attested window is bounded by the
- * contract's 730-day `MAX_AUTHORITY_LIFETIME` ceiling to match on-chain rules. */
+/** Issuance preflight requires both fresh on-chain authority attestation (within
+ * the 30-day `MAX_AUTHORITY_LIFETIME` ceiling) and fresh external namespace proof. */
 async function issuanceNamespaceContext(v: Verified, tld: string, proofs: V5NamespaceProofPort) {
   const ns = await resolutionNamespaceContext(v, tld, proofs);
   const { authority } = ns.context;
   requireShared(authority.issuanceEnabled && authority.freshnessVersion > 0n
     && authority.evidenceHash !== ZERO_DIGEST && authority.observedAt <= v.reader.block.timestamp
-    && authority.maxAuthorityLifetime > 0n && authority.maxAuthorityLifetime <= MAX_AUTHORITY_LIFETIME
     && authority.validUntil > authority.observedAt
     && authority.validUntil - authority.observedAt <= MAX_AUTHORITY_LIFETIME,
     'authority_stale', 'V5 namespace issuance authority is unavailable');

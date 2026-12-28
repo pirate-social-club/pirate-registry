@@ -41,13 +41,19 @@ const runtimeHex = implementation.deployedBytecode.object;
 const initCodeBytes = Buffer.from(initCodeHex.slice(2), 'hex');
 const runtimeBytes = Buffer.from(runtimeHex.slice(2), 'hex');
 
-// Complete deployment initcode includes the three constructor address words.
+// Complete deployment initcode includes the constructor args (admin, paymentToken, treasury, 3 checkers, threshold).
 const constructorArgsHex = encodeAbiParameters(
-  [{ type: 'address' }, { type: 'address' }, { type: 'address' }],
+  [{ type: 'address' }, { type: 'address' }, { type: 'address' }, { type: 'address[]' }, { type: 'uint8' }],
   [
     '0x0000000000000000000000000000000000000001',
     '0x0000000000000000000000000000000000000002',
     '0x0000000000000000000000000000000000000003',
+    [
+      '0x0000000000000000000000000000000000000004',
+      '0x0000000000000000000000000000000000000005',
+      '0x0000000000000000000000000000000000000006',
+    ],
+    2,
   ],
 );
 const constructorArgsBytes = (constructorArgsHex.length - 2) / 2;

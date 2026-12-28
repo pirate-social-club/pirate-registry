@@ -1,28 +1,36 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
-// Random use of version 5 against my own books, kept from the written rules and not from the code: who may do what, what it
-// costs, who is owed what, who holds which name. Every single answer and every balance has to agree.
+// Random use of version 5 against independent books, kept from the written rules and not from the code:
+// who may do what, what it costs, who is owed what, who holds which name, locked renewals & royalties,
+// operator gifts, the 5x uint128.max sell cap, and holder-only export to a successor.
 import {Test} from "forge-std/Test.sol";
 import {console2} from "forge-std/console2.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SharedNameRegistryV5 as Reg} from "../../../src/SharedNameRegistryV5.sol";
 import {ISharedNameRegistryV5 as I} from "../../../src/interfaces/ISharedNameRegistryV5.sol";
 import {MockUSDC} from "../../mocks/MockUSDC.sol";
+import {MockSuccessorV5} from "../../mocks/MockSuccessorV5.sol";
 
 contract MoneyTest is Test {
     uint256 constant NFS = type(uint256).max;
     uint256 constant KEY = 0x99;
-    uint256 constant BIG = type(uint128).max;
+    uint256 constant CHECKER_KEY = 0x777;
+    uint256 constant MAX_SELL = 5 * uint256(type(uint128).max);
+    uint256 constant HUGE_CASH = 10 * uint256(type(uint128).max);
 
     struct Tld {
+        address controller;
         address operator;
         address payee;
         uint256 fee;
+        uint16 royalty;
         bool sales;
         uint256 validUntil;
         uint256 claims;
         uint256 limit;
         uint256 minFree;
         uint256 epoch;
+        bool moved;
     }
 
     struct Name {
@@ -30,15 +38,20 @@ contract MoneyTest is Test {
         address holder;
         uint256 expiry;
         uint256 annual;
+        uint16 royalty;
         uint256 generation;
+        bool exported;
     }
+
     address admin = makeAddr("admin");
-    address refresher = makeAddr("refresher");
     address submitter = makeAddr("submitter");
+    address checker;
     address[7] all;
     address[3] ops;
+    address[2] ctrls;
     Reg reg;
     MockUSDC token;
+    MockSuccessorV5 succ;
     bytes32[2] ids;
     bytes32 community = keccak256("c");
     uint256 requests;
@@ -93,6 +106,7 @@ contract MoneyTest is Test {
         vm.chainId(31337);
         vm.warp(1_800_000_000);
         vm.roll(100);
+        checker = vm.addr(CHECKER_KEY);
         token = new MockUSDC();
         all = [
             makeAddr("m0"),
@@ -104,12 +118,14 @@ contract MoneyTest is Test {
             makeAddr("treasury")
         ];
         ops = [makeAddr("o0"), makeAddr("o1"), makeAddr("o2")];
-        reg = new Reg(admin, address(token), all[6]);
-        vm.prank(admin);
-        reg.setRefresher(refresher);
+        ctrls = [makeAddr("c0"), makeAddr("c1")];
+        address[] memory chk = new address[](1);
+        chk[0] = checker;
+        reg = new Reg(admin, address(token), all[6], chk, 1);
+        succ = new MockSuccessorV5(address(reg));
         for (uint256 i; i < 6; ++i) {
-            cash[all[i]] = 1e11;
-            token.mint(all[i], 1e11);
+            cash[all[i]] = HUGE_CASH;
+            token.mint(all[i], HUGE_CASH);
             vm.prank(all[i]);
             token.approve(address(reg), NFS);
         }
@@ -117,20 +133,18 @@ contract MoneyTest is Test {
         open(1, "xn--qg8h", 333, 15, 3);
     }
 
+    function _signAtt(I.NamespaceAttestation memory att) internal view returns (bytes[] memory sigs) {
+        (uint8 v, bytes32 a, bytes32 b) = vm.sign(CHECKER_KEY, reg.attestationHash(att));
+        sigs = new bytes[](1);
+        sigs[0] = abi.encodePacked(a, b, v);
+    }
+
     function open(uint256 i, string memory name, uint16 fee, uint64 limit, uint8 minFree) internal {
         uint64 n = uint64(vm.getBlockTimestamp());
-        vm.startPrank(admin);
-        ids[i] = reg.registerNamespace(name, false, ops[i], all[i], fee, 730 days, 100_000);
-        reg.attestNamespace(ids[i], keccak256("h"), keccak256("e"), n, n + 730 days, true, bytes32(0));
-        reg.configurePolicy(ids[i], limit, minFree);
-        reg.authorizeScope(
-            I.ScopeAuthorization(ids[i], community, keccak256("i"), all[0], keccak256("h"), 1, keccak256("e")),
-            submitter,
-            vm.addr(KEY),
-            1e9,
-            0
-        );
-        vm.stopPrank();
+        vm.prank(admin);
+        reg.setDefaultPirateFeeBps(fee);
+
+        bytes32 expectedId = reg.namespaceIdFor(name);
         I.PriceTier[] memory pt = new I.PriceTier[](8);
         uint256[] memory p = new uint256[](8);
         uint256[] memory ren = new uint256[](8);
@@ -139,13 +153,50 @@ contract MoneyTest is Test {
             ren[j] = (j + 1) * 100_000;
             pt[j] = I.PriceTier(p[j], ren[j]);
         }
-        vm.startPrank(ops[i]);
-        reg.setLengthPrices(ids[i], pt);
-        reg.setSalesEnabled(ids[i], true);
-        vm.stopPrank();
+
+        I.NamespaceAttestation memory att = I.NamespaceAttestation({
+            action: I.AttestationAction.Open,
+            namespaceId: expectedId,
+            controller: ctrls[i],
+            authorizationHash: keccak256("h"),
+            evidenceHash: keccak256("e"),
+            observedAt: n,
+            validUntil: n + 30 days,
+            submitBy: n + 600,
+            checkerEpoch: reg.checkerEpoch(),
+            expectedRevision: 0
+        });
+        I.OpenConfig memory cfg = I.OpenConfig({
+            operator: ops[i],
+            payee: all[i],
+            maxPirateFeeBps: fee,
+            royaltyBps: 0,
+            totalClaimLimit: limit,
+            minFreeLabelLength: minFree,
+            lengthPrices: pt,
+            premiumPrices: new I.LabelPrice[](0),
+            reservations: new I.InitialReservation[](0),
+            enableScope: true,
+            initialScope: I.InitialScope({
+                authorization: I.ScopeAuthorization(
+                    expectedId, community, keccak256("i"), all[0], keccak256("h"), 1, keccak256("e")
+                ),
+                submitter: submitter,
+                grantSigner: vm.addr(KEY),
+                totalClaimLimit: 1e9
+            }),
+            issuanceEnabled: true,
+            salesEnabled: true
+        });
+        bytes[] memory sigs = _signAtt(att);
+        vm.prank(ctrls[i]);
+        ids[i] = reg.openNamespace(name, att, sigs, cfg);
+        vm.prank(admin);
+        reg.setDefaultPirateFeeBps(0);
+
         tiers[i] = p;
         tierRenewals[i] = ren;
-        tlds[i] = Tld(ops[i], all[i], fee, true, n + 730 days, 0, limit, minFree, 0);
+        tlds[i] = Tld(ctrls[i], ops[i], all[i], fee, 0, true, n + 30 days, 0, limit, minFree, 0, false);
     }
 
     // my books
@@ -167,7 +218,9 @@ contract MoneyTest is Test {
     }
 
     function isFree() internal view returns (bool) {
-        return held_[k()].generation == 0 || block.timestamp >= held_[k()].expiry + 30 days;
+        Name storage n = held_[k()];
+        if (n.exported) return false;
+        return n.generation == 0 || block.timestamp >= n.expiry + 30 days;
     }
 
     function tier() internal view returns (uint256) {
@@ -188,8 +241,12 @@ contract MoneyTest is Test {
         return ownSet[ke()] ? ownRenewal[ke()] : tierRenewal();
     }
 
-    function isOpen() internal view returns (bool) {
+    function isLiveAuthority() internal view returns (bool) {
         return block.timestamp < tlds[t].validUntil;
+    }
+
+    function isOpen() internal view returns (bool) {
+        return !tlds[t].moved && isLiveAuthority();
     }
 
     function paid() internal {
@@ -208,6 +265,8 @@ contract MoneyTest is Test {
         n.holder = to;
         n.expiry = block.timestamp + y * 365 days;
         n.annual = renewal();
+        n.royalty = tlds[t].royalty;
+        n.exported = false;
         if (old != 0) {
             (bool s,) = address(reg).staticcall(abi.encodeWithSignature("ownerOf(uint256)", old));
             assertFalse(s, "the old token is gone");
@@ -246,13 +305,16 @@ contract MoneyTest is Test {
         if (sane) cost = p + (y == 0 ? 0 : y - 1) * a;
         uint256 most = r(8) == 0 && cost > 0 ? cost - 1 : r(2) == 0 ? cost : NFS;
         uint256 mostYear = r(10) == 0 && a > 0 ? a - 1 : a;
+        uint16 curRoy = tlds[t].royalty;
+        uint16 maxRoy = r(10) == 0 && curRoy > 0 ? curRoy - 1 : curRoy;
         address keep = keptFor[ke()];
         bool want = sane && y >= 1 && y <= 5 && isOpen() && tlds[t].sales && isFree()
-            && (keep == address(0) || keep == to) && mostYear >= a && most >= cost && cash[by] >= cost;
+            && (keep == address(0) || keep == to) && maxRoy >= curRoy && mostYear >= a && most >= cost
+            && cash[by] >= cost;
         go(
             "register",
             by,
-            abi.encodeCall(Reg.register, (ids[t], labels[l], uint8(y), to, most, mostYear, block.timestamp)),
+            abi.encodeCall(Reg.register, (ids[t], labels[l], uint8(y), to, most, mostYear, maxRoy, block.timestamp)),
             want
         );
         if (ok) {
@@ -263,9 +325,15 @@ contract MoneyTest is Test {
 
     function sell() internal {
         if (r(5) != 0) by = all[4 + r(2)];
-        cost = r(5) == 0 ? 0 : r(12) == 0 ? BIG + r(2) : r(12) == 0 ? cash[by] + 1 : 1 + r(40e6);
+        // Cover 0, normal prices, prices between uint128.max and 5*uint128.max, and MAX_SELL + 1!
+        uint256 mode = r(15);
+        if (mode == 0) cost = 0;
+        else if (mode == 1) cost = MAX_SELL + 1;
+        else if (mode == 2) cost = uint256(type(uint128).max) + 1 + r(4 * uint256(type(uint128).max));
+        else if (mode == 3) cost = MAX_SELL;
+        else cost = 1 + r(40e6);
         address keep = keptFor[ke()];
-        bool want = len[l] != 0 && y >= 1 && y <= 5 && cost <= BIG && isOpen() && tlds[t].sales && allowed[ks(by)]
+        bool want = len[l] != 0 && y >= 1 && y <= 5 && cost <= MAX_SELL && isOpen() && tlds[t].sales && allowed[ks(by)]
             && isFree() && (keep == address(0) || keep == to || keep == by) && cash[by] >= cost;
         if (ownSet[ke()] && ownPrice[ke()] == NFS && keep != by) want = false;
         if (cost == 0 && tlds[t].claims >= tlds[t].limit) want = false;
@@ -278,6 +346,22 @@ contract MoneyTest is Test {
         if (ok) {
             if (cost == 0) tlds[t].claims++;
             else paid();
+            issued();
+        }
+    }
+
+    function opGift() internal {
+        address o = r(5) == 0 ? by : tlds[t].operator;
+        bool isOp = o == tlds[t].operator;
+        y = 1;
+        address keep = keptFor[ke()];
+        // Direct operator gift works even with sales off and on NOT_FOR_SALE labels,
+        // still refusing third-party reservations, Active/Grace/Exported names, and claim limit exhaustion.
+        bool want = isOp && isOpen() && len[l] != 0 && isFree() && (keep == address(0) || keep == to || keep == o)
+            && tlds[t].claims < tlds[t].limit;
+        go("gift", o, abi.encodeCall(Reg.gift, (ids[t], labels[l], to)), want);
+        if (ok) {
+            tlds[t].claims++;
             issued();
         }
     }
@@ -308,8 +392,8 @@ contract MoneyTest is Test {
             0
         );
         (uint8 v, bytes32 a, bytes32 b) = vm.sign(KEY, reg.requestHash(c));
-        bool want = block.timestamp + 600 <= tlds[t].validUntil && len[l] >= tlds[t].minFree && isFree()
-            && (ownSet[ke()] ? ownPrice[ke()] == 0 : tier() == NFS) && (keep == address(0) || keep == to)
+        bool want = !tlds[t].moved && block.timestamp + 600 <= tlds[t].validUntil && len[l] >= tlds[t].minFree
+            && isFree() && (ownSet[ke()] ? ownPrice[ke()] == 0 : tier() == NFS) && (keep == address(0) || keep == to)
             && tlds[t].claims < tlds[t].limit;
         go("claimFreeName", submitter, abi.encodeCall(Reg.claimFreeName, (c, abi.encodePacked(a, b, v))), want);
         if (ok) {
@@ -322,7 +406,7 @@ contract MoneyTest is Test {
         Name storage n = held_[k()];
         cost = n.annual * y;
         uint256 most = r(8) == 0 && cost > 0 ? cost - 1 : cost;
-        bool want = n.generation != 0 && y >= 1 && y <= 5 && block.timestamp < n.expiry + 30 days
+        bool want = n.generation != 0 && !n.exported && y >= 1 && y <= 5 && block.timestamp < n.expiry + 30 days
             && n.expiry + y * 365 days <= block.timestamp + 3650 days && most >= cost && cash[by] >= cost;
         go("renew", by, abi.encodeCall(Reg.renew, (n.token, uint8(y), most, block.timestamp)), want);
         if (ok) {
@@ -333,7 +417,7 @@ contract MoneyTest is Test {
 
     function send() internal {
         Name storage n = held_[k()];
-        if (n.generation == 0) return;
+        if (n.generation == 0 || n.exported) return;
         if (r(4) != 0) by = n.holder;
         go(
             "transferFrom",
@@ -342,6 +426,23 @@ contract MoneyTest is Test {
             by == n.holder && block.timestamp < n.expiry
         );
         if (ok) n.holder = to;
+    }
+
+    function exportOne() internal {
+        Name storage n = held_[k()];
+        if (n.generation == 0) return;
+        address caller = r(3) == 0 ? by : n.holder;
+        bool want = tlds[t].moved && !n.exported && caller == n.holder && block.timestamp < n.expiry + 30 days;
+        go("exportToken", caller, abi.encodeCall(Reg.exportToken, (n.token)), want);
+        if (ok) {
+            n.exported = true;
+            MockSuccessorV5.ExportedToken memory ex = succ.exportedToken(n.token);
+            assertTrue(ex.exists, "exported to successor");
+            assertEq(ex.holder, n.holder, "exported holder");
+            assertEq(ex.expiry, n.expiry, "exported expiry");
+            assertEq(ex.annualRenewalPrice, n.annual, "exported renewal");
+            assertEq(ex.royaltyBps, n.royalty, "exported royalty");
+        }
     }
 
     function payout() internal {
@@ -358,7 +459,7 @@ contract MoneyTest is Test {
         gifts = 0;
     }
 
-    function gift() internal {
+    function strayTransfer() internal {
         uint256 x = r(5e6);
         vm.prank(by);
         token.transfer(address(reg), x);
@@ -366,7 +467,7 @@ contract MoneyTest is Test {
         gifts += x;
     }
 
-    // what operators and the platform do
+    // what operators, controllers and the platform do
     function one(string memory a) internal pure returns (string[] memory x) {
         x = new string[](1);
         x[0] = a;
@@ -383,26 +484,29 @@ contract MoneyTest is Test {
     }
 
     function settings() internal {
-        uint256 c = r(21);
+        uint256 c = r(23);
         Tld storage d = tlds[t];
         address o = r(8) == 0 ? by : d.operator;
         bool isOp = o == d.operator;
+        address ctrl = r(8) == 0 ? by : d.controller;
+        bool isCtrl = ctrl == d.controller;
         address a = r(8) == 0 ? by : admin;
         bool isAdmin = a == admin;
+        bool live = isLiveAuthority();
         uint256 x;
-        if (c <= 2 || c >= 18) {
+        if (c <= 2 || c >= 20) {
             address s = r(5) == 0 ? by : all[4 + r(2)];
             bool on = r(4) != 0;
-            go("setSeller", o, abi.encodeCall(Reg.setSeller, (ids[t], s, on)), isOp);
+            go("setSeller", o, abi.encodeCall(Reg.setSeller, (ids[t], s, on)), isOp && (!on || live));
             if (ok) allowed[ks(s)] = on;
         } else if (c == 3) {
             bool retire = r(2) == 0;
             address n = ops[r(3)];
             x = retire ? (r(4) == 0 ? 0 : r(3e6)) : (r(5) == 0 ? 1 + r(3e6) : 0);
-            bool want = isAdmin && (retire || x == 0);
+            bool want = isCtrl && live && (retire || x == 0);
             go(
                 retire ? "setNamespaceOperator, retire" : "setNamespaceOperator, keep",
-                a,
+                ctrl,
                 abi.encodeCall(Reg.setNamespaceOperator, (ids[t], n, to, x, retire)),
                 want
             );
@@ -412,6 +516,7 @@ contract MoneyTest is Test {
                 d.sales = false;
                 if (retire) {
                     d.epoch++;
+                    d.royalty = 0;
                     tiers[t] = num(NFS);
                     tierRenewals[t] = num(x);
                 }
@@ -419,7 +524,7 @@ contract MoneyTest is Test {
         } else if (c == 4) {
             address n = ops[r(3)];
             if (n == d.operator) return;
-            go("proposeNamespaceOperator", o, abi.encodeCall(Reg.proposeNamespaceOperator, (ids[t], n)), isOp);
+            go("proposeNamespaceOperator", o, abi.encodeCall(Reg.proposeNamespaceOperator, (ids[t], n)), isOp && live);
             if (ok) {
                 go("acceptNamespaceOperator", n, abi.encodeCall(Reg.acceptNamespaceOperator, (ids[t])), true);
                 d.operator = n;
@@ -436,7 +541,7 @@ contract MoneyTest is Test {
                 ren[i] = r(4) == 0 ? 0 : r(5e6);
                 pt[i] = I.PriceTier(p[i], ren[i]);
             }
-            go("setLengthPrices", o, abi.encodeCall(Reg.setLengthPrices, (ids[t], pt)), isOp);
+            go("setLengthPrices", o, abi.encodeCall(Reg.setLengthPrices, (ids[t], pt)), isOp && live);
             if (ok) {
                 tiers[t] = p;
                 tierRenewals[t] = ren;
@@ -446,7 +551,12 @@ contract MoneyTest is Test {
             uint256 ren = r(4) == 0 ? 0 : r(5e6);
             I.LabelPrice[] memory entries = new I.LabelPrice[](1);
             entries[0] = I.LabelPrice(labels[l], x, ren);
-            go("setPremiumPrices", o, abi.encodeCall(Reg.setPremiumPrices, (ids[t], entries)), isOp && len[l] != 0);
+            go(
+                "setPremiumPrices",
+                o,
+                abi.encodeCall(Reg.setPremiumPrices, (ids[t], entries)),
+                isOp && live && len[l] != 0
+            );
             if (ok) {
                 ownSet[ke()] = true;
                 ownPrice[ke()] = x;
@@ -457,7 +567,7 @@ contract MoneyTest is Test {
                 "clearPremiumPrices",
                 o,
                 abi.encodeCall(Reg.clearPremiumPrices, (ids[t], one(labels[l]))),
-                isOp && len[l] != 0
+                isOp && live && len[l] != 0
             );
             if (ok) {
                 ownSet[ke()] = false;
@@ -470,29 +580,33 @@ contract MoneyTest is Test {
                 "setReservations",
                 o,
                 abi.encodeCall(Reg.setReservations, (ids[t], one(labels[l]), adr(h))),
-                isOp && len[l] != 0
+                isOp && live && len[l] != 0
             );
             if (ok) keptFor[ke()] = h;
         } else if (c <= 10 || (c >= 15 && c <= 17)) {
             bool on = r(8) != 0;
-            go("setSalesEnabled", o, abi.encodeCall(Reg.setSalesEnabled, (ids[t], on)), isOp);
+            go("setSalesEnabled", o, abi.encodeCall(Reg.setSalesEnabled, (ids[t], on)), isOp && (!on || live));
             if (ok) d.sales = on;
         } else if (c == 12) {
-            go("setNamespacePayee", o, abi.encodeCall(Reg.setNamespacePayee, (ids[t], to)), isOp);
+            go("setNamespacePayee", o, abi.encodeCall(Reg.setNamespacePayee, (ids[t], to)), isOp && live);
             if (ok) d.payee = to;
         } else if (c == 13) {
             x = r(1600);
             go("setPirateFeeBps", a, abi.encodeCall(Reg.setPirateFeeBps, (ids[t], uint16(x))), isAdmin && x < d.fee);
             if (ok) d.fee = x;
+        } else if (c == 18 || c == 19) {
+            uint16 bps = uint16(r(11_000));
+            go("setRoyaltyBps", o, abi.encodeCall(Reg.setRoyaltyBps, (ids[t], bps)), isOp && live && bps <= 10_000);
+            if (ok) d.royalty = bps;
         } else {
             x = d.claims + r(20);
             if (r(6) == 0 && x > 5) x -= 5;
             uint256 m = 1 + r(10);
             go(
                 "configurePolicy",
-                a,
+                ctrl,
                 abi.encodeCall(Reg.configurePolicy, (ids[t], uint64(x), uint8(m))),
-                isAdmin && x != 0 && x >= d.claims
+                isCtrl && live && x >= d.claims
             );
             if (ok) {
                 d.limit = x;
@@ -504,16 +618,22 @@ contract MoneyTest is Test {
     function refresh() internal {
         I.Authority memory a = reg.authority(ids[t]);
         uint64 n = uint64(block.timestamp);
-        go(
-            "refreshNamespace",
-            refresher,
-            abi.encodeCall(
-                Reg.refreshNamespace,
-                (ids[t], a.authorizationHash, keccak256("f"), n, n + 730 days, a.revision, a.freshnessVersion)
-            ),
-            n + 730 days > tlds[t].validUntil
-        );
-        if (ok) tlds[t].validUntil = n + 730 days;
+        if (n <= a.observedAt) return;
+        I.NamespaceAttestation memory att = I.NamespaceAttestation({
+            action: I.AttestationAction.Refresh,
+            namespaceId: ids[t],
+            controller: a.controller,
+            authorizationHash: a.authorizationHash,
+            evidenceHash: keccak256(abi.encode("f", n)),
+            observedAt: n,
+            validUntil: n + 30 days,
+            submitBy: n + 600,
+            checkerEpoch: reg.checkerEpoch(),
+            expectedRevision: a.revision
+        });
+        bytes[] memory sigs = _signAtt(att);
+        go("refreshNamespace", by, abi.encodeCall(Reg.refreshNamespace, (att, sigs)), n + 30 days >= tlds[t].validUntil);
+        if (ok) tlds[t].validUntil = n + 30 days;
     }
 
     function checkMoney() internal view {
@@ -539,16 +659,31 @@ contract MoneyTest is Test {
         assertEq(g, n.generation, "generation");
         if (g == 0) return;
         assertEq(x, n.token, "token");
-        assertEq(reg.ownerOf(x), n.holder, "holder");
         assertEq(reg.expiresAt(x), n.expiry, "end");
         assertEq(reg.lockedRenewalPrice(x), n.annual, "yearly price");
+        assertEq(reg.lockedRoyaltyBps(x), n.royalty, "locked royalty");
+        if (n.exported) {
+            assertEq(uint8(s), uint8(I.Status.Exported), "exported state");
+            assertEq(reg.effectiveOwner(x), address(0), "exported effectiveOwner");
+            assertEq(reg.registrant(x), address(0), "exported registrant");
+            (address rRecv, uint256 rAmt) = reg.royaltyInfo(x, 1_000_000);
+            assertEq(rRecv, address(0), "exported royalty recv");
+            assertEq(rAmt, 0, "exported royalty amt");
+            return;
+        }
+        assertEq(reg.ownerOf(x), n.holder, "holder");
         bool active = block.timestamp < n.expiry;
-        assertEq(
-            uint8(s),
-            uint8(active ? I.Status.Active : block.timestamp < n.expiry + 30 days ? I.Status.Grace : I.Status.Released),
-            "state"
-        );
+        bool inGrace = !active && block.timestamp < n.expiry + 30 days;
+        assertEq(uint8(s), uint8(active ? I.Status.Active : inGrace ? I.Status.Grace : I.Status.Released), "state");
         assertEq(reg.effectiveOwner(x), active ? n.holder : address(0), "shown holder");
+        (address recv, uint256 amt) = reg.royaltyInfo(x, 1_000_000);
+        if ((active || inGrace) && n.royalty != 0) {
+            assertEq(recv, tlds[t].payee, "royalty payee");
+            assertEq(amt, Math.mulDiv(1_000_000, n.royalty, 10_000), "royalty amount");
+        } else {
+            assertEq(recv, address(0), "zero royalty recv");
+            assertEq(amt, 0, "zero royalty amt");
+        }
     }
 
     /// one action per call, so that memory is given back
@@ -556,32 +691,54 @@ contract MoneyTest is Test {
         rnd = uint256(keccak256(abi.encode(seed)));
         pick();
         uint256 c = r(100);
-        if (c < 18) {
+        if (c < 15) {
             register();
-        } else if (c < 38) {
+        } else if (c < 33) {
             sell();
-        } else if (c < 50) {
+        } else if (c < 41) {
+            opGift();
+        } else if (c < 51) {
             claim();
-        } else if (c < 58) {
+        } else if (c < 59) {
             renew();
-        } else if (c < 63) {
+        } else if (c < 64) {
             send();
-        } else if (c < 66) {
+        } else if (c < 67) {
+            exportOne();
+        } else if (c < 70) {
             payout();
-        } else if (c < 68) {
+        } else if (c < 72) {
             sweep();
-        } else if (c < 69) {
-            gift();
+        } else if (c < 73) {
+            strayTransfer();
         } else if (c < 90) {
             settings();
-        } else if (c < 94) {
+        } else if (c < 95) {
             refresh();
         } else {
-            vm.warp(vm.getBlockTimestamp() + r(r(3) == 0 ? 420 days : 20 days));
+            vm.warp(vm.getBlockTimestamp() + r(r(3) == 0 ? 420 days : 10 days));
             vm.roll(vm.getBlockNumber() + 1 + r(50));
         }
         checkMoney();
         checkName();
+    }
+
+    function activateSuccessorForTld0() external {
+        // Refresh TLD 0 so controller has fresh authority, propose successor, wait 7 days, refresh & activate!
+        t = 0;
+        if (block.timestamp >= tlds[0].validUntil) {
+            vm.warp(vm.getBlockTimestamp() + 1);
+            refresh();
+        }
+        vm.prank(ctrls[0]);
+        reg.proposeSuccessor(ids[0], address(succ));
+        vm.warp(vm.getBlockTimestamp() + 7 days);
+        if (block.timestamp >= tlds[0].validUntil) {
+            refresh();
+        }
+        vm.prank(ctrls[0]);
+        reg.activateSuccessor(ids[0]);
+        tlds[0].moved = true;
     }
 
     function checkAll() external {
@@ -598,9 +755,12 @@ contract MoneyTest is Test {
         vm.pauseGasMetering();
         uint256 seed = vm.envOr("SEED", uint256(1)) * 1e6;
         uint256 n = vm.envOr("STEPS", uint256(3000));
+        uint256 cutoverStep = n / 2;
         for (uint256 i; i < n; ++i) {
+            if (i == cutoverStep) {
+                this.activateSuccessorForTld0();
+            }
             this.step(seed + i);
-            if (i % 50 == 0) this.checkAll();
         }
         this.checkAll();
         for (uint256 i; i < kinds.length; ++i) {

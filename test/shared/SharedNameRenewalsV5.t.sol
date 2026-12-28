@@ -93,27 +93,11 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
     }
 
     function _openTld(string memory tld, uint16 feeBps) private returns (bytes32 id) {
-        id = _namespaceWith(tld, false, op, payee, feeBps, 730 days, 8);
-        uint64 nowTs = uint64(vm.getBlockTimestamp());
-        vm.prank(admin);
-        registry.attestNamespace(
-            id,
-            keccak256("fixture-hns-authorization"),
-            keccak256("renew-proof"),
-            nowTs,
-            nowTs + 730 days,
-            true,
-            bytes32(0)
-        );
+        id = _namespaceWith(tld, tldController, op, payee, feeBps, 30 days, 8);
     }
 
-    function _refreshTld(bytes32 id, bytes32 ev) private {
-        uint64 nowTs = uint64(vm.getBlockTimestamp());
-        IShared.Authority memory a = registry.authority(id);
-        vm.prank(refresher);
-        registry.refreshNamespace(
-            id, keccak256("fixture-hns-authorization"), ev, nowTs, nowTs + 730 days, a.revision, a.freshnessVersion
-        );
+    function _refreshTld(bytes32 id, bytes32) private {
+        _refresh(id, uint64(vm.getBlockTimestamp() + 30 days));
     }
 
     // ------------------------------------------------------------------
@@ -158,7 +142,7 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
                 uint256 balBefore = token.balanceOf(buyer);
                 vm.prank(buyer);
                 uint256 tid = registry.register(
-                    id, labels7[y - 1], y, buyer, pq.totalCost, pq.annualRenewalPrice, vm.getBlockTimestamp()
+                    id, labels7[y - 1], y, buyer, pq.totalCost, pq.annualRenewalPrice, 0, vm.getBlockTimestamp()
                 );
                 assertEq(balBefore - token.balanceOf(buyer), expectedCost);
                 assertEq(registry.lockedRenewalPrice(tid), 50e6);
@@ -180,8 +164,8 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
         // Same price both years (2L: 40 first, 40 renewal) + custom premium (vipname: 7 first, 99 renewal).
         {
             vm.startPrank(buyer);
-            uint256 tok2 = registry.register(id, "ab", 1, buyer, 40e6, 40e6, vm.getBlockTimestamp());
-            uint256 tokVip = registry.register(id, "vipname", 2, buyer, 7e6 + 99e6, 99e6, vm.getBlockTimestamp());
+            uint256 tok2 = registry.register(id, "ab", 1, buyer, 40e6, 40e6, 0, vm.getBlockTimestamp());
+            uint256 tokVip = registry.register(id, "vipname", 2, buyer, 7e6 + 99e6, 99e6, 0, vm.getBlockTimestamp());
             vm.stopPrank();
             assertEq(registry.lockedRenewalPrice(tok2), 40e6);
             assertEq(registry.lockedRenewalPrice(tokVip), 99e6);
@@ -201,7 +185,7 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
             assertEq(pq3.annualRenewalPrice, 0);
             uint256 b3 = token.balanceOf(buyer);
             vm.prank(buyer);
-            uint256 tok3 = registry.register(id, "abc", 5, buyer, 30e6, 0, vm.getBlockTimestamp());
+            uint256 tok3 = registry.register(id, "abc", 5, buyer, 30e6, 0, 0, vm.getBlockTimestamp());
             assertEq(b3 - token.balanceOf(buyer), 30e6);
             assertEq(registry.lockedRenewalPrice(tok3), 0);
 
@@ -260,7 +244,7 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
             assertEq(e1q.annualRenewalPrice, 200e6);
             assertEq(e1q.totalCost, 250e6);
             vm.prank(buyer);
-            uint256 e1Id = registry.register(id, ONE_EMOJI, 2, buyer, 250e6, 200e6, vm.getBlockTimestamp());
+            uint256 e1Id = registry.register(id, ONE_EMOJI, 2, buyer, 250e6, 200e6, 0, vm.getBlockTimestamp());
             assertEq(registry.lockedRenewalPrice(e1Id), 200e6);
         }
     }
@@ -286,7 +270,7 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
 
         // First buyer locks 5e6 renewal on "alpha".
         vm.prank(buyer);
-        uint256 id1 = registry.register(id, "alpha", 1, buyer, 20e6, 5e6, vm.getBlockTimestamp());
+        uint256 id1 = registry.register(id, "alpha", 1, buyer, 20e6, 5e6, 0, vm.getBlockTimestamp());
         assertEq(registry.lockedRenewalPrice(id1), 5e6);
 
         // Operator raises renewal to 40e6, lowers primary to 10e6 (offsetting 2-yr cost on a cheaper primary? no, 10+40 > 25):
@@ -298,16 +282,16 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
 
         vm.prank(buyer2);
         vm.expectRevert(abi.encodeWithSelector(IShared.RenewalPriceAboveMax.selector, 10e6, 5e6));
-        registry.register(id, "bravo", 1, buyer2, 20e6, 5e6, vm.getBlockTimestamp());
+        registry.register(id, "bravo", 1, buyer2, 20e6, 5e6, 0, vm.getBlockTimestamp());
 
         // Multi-year CostAboveMax: renewal (10e6) <= maxAnnualRenewalPrice (10e6), but 15 + 2*10 = 35 > maxCost 34!
         vm.prank(buyer2);
         vm.expectRevert(abi.encodeWithSelector(IShared.CostAboveMax.selector, 35e6, 34e6));
-        registry.register(id, "bravo", 3, buyer2, 34e6, 10e6, vm.getBlockTimestamp());
+        registry.register(id, "bravo", 3, buyer2, 34e6, 10e6, 0, vm.getBlockTimestamp());
 
         // Exact cap succeeds for next buyer and locks new 10e6 renewal; first holder still pays old 5e6!
         vm.prank(buyer2);
-        uint256 id2 = registry.register(id, "bravo", 3, buyer2, 35e6, 10e6, vm.getBlockTimestamp());
+        uint256 id2 = registry.register(id, "bravo", 3, buyer2, 35e6, 10e6, 0, vm.getBlockTimestamp());
         assertEq(registry.lockedRenewalPrice(id2), 10e6);
 
         // Operator then LOWERS renewal to 1e6, buyer transfers id1 to buyer2, enters grace, payee changes:
@@ -340,7 +324,7 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
         assertEq(uint8(registry.status(id1)), uint8(IShared.Status.Released));
         _refreshTld(id, keccak256("gen2-proof"));
         vm.prank(buyer2);
-        uint256 gen2 = registry.register(id, "alpha", 1, buyer2, 15e6, 1e6, vm.getBlockTimestamp());
+        uint256 gen2 = registry.register(id, "alpha", 1, buyer2, 15e6, 1e6, 0, vm.getBlockTimestamp());
         assertEq(registry.generationOf(gen2), 2);
         assertEq(registry.lockedRenewalPrice(gen2), 1e6);
         assertEq(uint8(registry.status(id1)), uint8(IShared.Status.Superseded));
@@ -368,18 +352,18 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
             // 1 unit short on maxAnnualRenewalPrice reverts RenewalPriceAboveMax.
             vm.prank(whale);
             vm.expectRevert(abi.encodeWithSelector(IShared.RenewalPriceAboveMax.selector, MAX_U128, MAX_U128 - 1));
-            registry.register(mId, "giant", 5, whale, maxFiveYears, MAX_U128 - 1, vm.getBlockTimestamp());
+            registry.register(mId, "giant", 5, whale, maxFiveYears, MAX_U128 - 1, 0, vm.getBlockTimestamp());
 
             // 1 unit short on maxCost reverts CostAboveMax.
             vm.prank(whale);
             vm.expectRevert(abi.encodeWithSelector(IShared.CostAboveMax.selector, maxFiveYears, maxFiveYears - 1));
-            registry.register(mId, "giant", 5, whale, maxFiveYears - 1, MAX_U128, vm.getBlockTimestamp());
+            registry.register(mId, "giant", 5, whale, maxFiveYears - 1, MAX_U128, 0, vm.getBlockTimestamp());
 
             // Exact cap succeeds and rounds once on the full 5-year charge.
             uint256 p0 = registry.pirateOwed();
             uint256 o0 = registry.owedBalance(payee);
             vm.prank(whale);
-            uint256 tid = registry.register(mId, "giant", 5, whale, maxFiveYears, MAX_U128, vm.getBlockTimestamp());
+            uint256 tid = registry.register(mId, "giant", 5, whale, maxFiveYears, MAX_U128, 0, vm.getBlockTimestamp());
             assertEq(registry.lockedRenewalPrice(tid), MAX_U128);
             uint256 expPirate = (maxFiveYears * bpsList[i]) / 10_000;
             uint256 expPayee = maxFiveYears - expPirate;
@@ -720,41 +704,7 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
     //    imported terms unaffected by live tier edits, and two TLDs independent
     // ------------------------------------------------------------------
 
-    function testOperatorRetireEventsImportedTermsAndTwoTlds() public {
-        // Imported token before opening keeps exact imported renewal even after live tier changes.
-        {
-            bytes32 migNs = _namespaceWith("migrated", true, op, payee, 1000, 730 days, 8);
-            IShared.ImportedName[] memory imp = new IShared.ImportedName[](1);
-            imp[0] = IShared.ImportedName({
-                label: "legacyname",
-                holder: holder,
-                expiry: uint64(vm.getBlockTimestamp() + 365 days),
-                annualRenewalPrice: 4_321_000,
-                records: new IShared.ImportedRecord[](0)
-            });
-            vm.startPrank(admin);
-            registry.importNames(migNs, imp);
-            registry.attestNamespace(
-                migNs,
-                keccak256("fixture-hns-authorization"),
-                keccak256("mig-open"),
-                uint64(vm.getBlockTimestamp()),
-                uint64(vm.getBlockTimestamp() + 365 days),
-                true,
-                keccak256("manifest")
-            );
-            vm.stopPrank();
-            vm.prank(op);
-            registry.setLengthPrices(migNs, _oneTier(NFS, 100_000));
-            (uint256 impId,,) = registry.currentToken(migNs, "legacyname");
-            assertEq(registry.lockedRenewalPrice(impId), 4_321_000);
-            _fund(holder, 10e6);
-            uint256 hBal = token.balanceOf(holder);
-            vm.prank(holder);
-            registry.renew(impId, 1, 4_321_000, vm.getBlockTimestamp());
-            assertEq(hBal - token.balanceOf(holder), 4_321_000);
-        }
-
+    function testOperatorRetireEventsAndTwoTlds() public {
         // Two independent TLDs: retire one twice, confirm LengthPricesChanged emits the real reset tier,
         // and confirm the second TLD's same-label renewal schedule is untouched.
         {
@@ -771,7 +721,7 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
             uint64 nextRev = registry.policy(tld1).revision + 1;
             vm.expectEmit(true, false, false, true, address(registry));
             emit LengthPricesChanged(tld1, _oneTier(NFS, 1_500_000), nextRev);
-            vm.prank(admin);
+            vm.prank(tldController);
             registry.setNamespaceOperator(tld1, newOp, newPayee, 1_500_000, true);
 
             (uint256 p1, uint256 r1) = registry.priceOf(tld1, "shared");
@@ -781,7 +731,7 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
             // Second retire on tld1 resets to (NOT_FOR_SALE, 0).
             vm.prank(newOp);
             registry.setPremiumPrices(tld1, _onePrem("shared", 70e6, 7e6));
-            vm.prank(admin);
+            vm.prank(tldController);
             registry.setNamespaceOperator(tld1, op, payee, 0, true);
             (p1, r1) = registry.priceOf(tld1, "shared");
             assertEq(p1, NFS);
