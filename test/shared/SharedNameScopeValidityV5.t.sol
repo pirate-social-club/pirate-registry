@@ -840,8 +840,10 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
     }
 
     function testLapsedAuthorityAndRevokedScopeDoNotBlockZeroPriceThirdPartyRenewalInGrace() public {
+        IShared.PriceTier[] memory tiers = new IShared.PriceTier[](1);
+        tiers[0] = IShared.PriceTier(type(uint256).max, 0);
         vm.prank(admin);
-        registry.setAnnualRenewalPrice(ns, 0);
+        registry.setLengthPrices(ns, tiers);
         uint256 id = _issue("member001");
         vm.prank(admin);
         registry.revokeScope(ns, COMMUNITY, 1);

@@ -17,7 +17,6 @@ contract MoneyTest is Test {
         address operator;
         address payee;
         uint256 fee;
-        uint256 annual;
         bool sales;
         uint256 validUntil;
         uint256 claims;
@@ -66,9 +65,11 @@ contract MoneyTest is Test {
     uint8[16] len = [1, 2, 5, 8, 15, 1, 9, 2, 5, 1, 5, 10, 10, 8, 0, 0];
     Tld[2] tlds;
     uint256[][2] tiers;
+    uint256[][2] tierRenewals;
     mapping(bytes32 => Name) held_;
     mapping(bytes32 => bool) ownSet;
     mapping(bytes32 => uint256) ownPrice;
+    mapping(bytes32 => uint256) ownRenewal;
     mapping(bytes32 => address) keptFor;
     mapping(bytes32 => bool) allowed;
     mapping(address => uint256) owed;
@@ -130,16 +131,21 @@ contract MoneyTest is Test {
             0
         );
         vm.stopPrank();
+        I.PriceTier[] memory pt = new I.PriceTier[](8);
         uint256[] memory p = new uint256[](8);
+        uint256[] memory ren = new uint256[](8);
         for (uint256 j; j < 8; ++j) {
             p[j] = j == 7 ? NFS : (8 - j) * 3e6;
+            ren[j] = (j + 1) * 100_000;
+            pt[j] = I.PriceTier(p[j], ren[j]);
         }
         vm.startPrank(ops[i]);
-        reg.setLengthPrices(ids[i], p);
+        reg.setLengthPrices(ids[i], pt);
         reg.setSalesEnabled(ids[i], true);
         vm.stopPrank();
         tiers[i] = p;
-        tlds[i] = Tld(ops[i], all[i], fee, 100_000, true, n + 730 days, 0, limit, minFree, 0);
+        tierRenewals[i] = ren;
+        tlds[i] = Tld(ops[i], all[i], fee, true, n + 730 days, 0, limit, minFree, 0);
     }
 
     // my books
@@ -169,8 +175,17 @@ contract MoneyTest is Test {
         return tiers[t][len[l] < n ? len[l] - 1 : n - 1];
     }
 
+    function tierRenewal() internal view returns (uint256) {
+        uint256 n = tierRenewals[t].length;
+        return tierRenewals[t][len[l] < n ? len[l] - 1 : n - 1];
+    }
+
     function price() internal view returns (uint256) {
         return ownSet[ke()] ? ownPrice[ke()] : tier();
+    }
+
+    function renewal() internal view returns (uint256) {
+        return ownSet[ke()] ? ownRenewal[ke()] : tierRenewal();
     }
 
     function isOpen() internal view returns (bool) {
@@ -192,7 +207,7 @@ contract MoneyTest is Test {
         n.generation++;
         n.holder = to;
         n.expiry = block.timestamp + y * 365 days;
-        n.annual = tlds[t].annual;
+        n.annual = renewal();
         if (old != 0) {
             (bool s,) = address(reg).staticcall(abi.encodeWithSignature("ownerOf(uint256)", old));
             assertFalse(s, "the old token is gone");
@@ -226,9 +241,9 @@ contract MoneyTest is Test {
     // what people do
     function register() internal {
         uint256 p = len[l] == 0 ? 0 : price();
+        uint256 a = len[l] == 0 ? 0 : renewal();
         bool sane = p != 0 && p != NFS;
-        if (sane) cost = p + (y == 0 ? 0 : y - 1) * tlds[t].annual;
-        uint256 a = tlds[t].annual;
+        if (sane) cost = p + (y == 0 ? 0 : y - 1) * a;
         uint256 most = r(8) == 0 && cost > 0 ? cost - 1 : r(2) == 0 ? cost : NFS;
         uint256 mostYear = r(10) == 0 && a > 0 ? a - 1 : a;
         address keep = keptFor[ke()];
@@ -368,14 +383,14 @@ contract MoneyTest is Test {
     }
 
     function settings() internal {
-        uint256 c = r(22);
+        uint256 c = r(21);
         Tld storage d = tlds[t];
         address o = r(8) == 0 ? by : d.operator;
         bool isOp = o == d.operator;
         address a = r(8) == 0 ? by : admin;
         bool isAdmin = a == admin;
         uint256 x;
-        if (c <= 2 || c >= 19) {
+        if (c <= 2 || c >= 18) {
             address s = r(5) == 0 ? by : all[4 + r(2)];
             bool on = r(4) != 0;
             go("setSeller", o, abi.encodeCall(Reg.setSeller, (ids[t], s, on)), isOp);
@@ -383,21 +398,22 @@ contract MoneyTest is Test {
         } else if (c == 3) {
             bool retire = r(2) == 0;
             address n = ops[r(3)];
-            x = r(3e6);
+            x = retire ? (r(4) == 0 ? 0 : r(3e6)) : (r(5) == 0 ? 1 + r(3e6) : 0);
+            bool want = isAdmin && (retire || x == 0);
             go(
                 retire ? "setNamespaceOperator, retire" : "setNamespaceOperator, keep",
                 a,
                 abi.encodeCall(Reg.setNamespaceOperator, (ids[t], n, to, x, retire)),
-                isAdmin
+                want
             );
             if (ok) {
                 d.operator = n;
                 d.payee = to;
-                d.annual = x;
                 d.sales = false;
                 if (retire) {
                     d.epoch++;
                     tiers[t] = num(NFS);
+                    tierRenewals[t] = num(x);
                 }
             }
         } else if (c == 4) {
@@ -408,26 +424,33 @@ contract MoneyTest is Test {
                 go("acceptNamespaceOperator", n, abi.encodeCall(Reg.acceptNamespaceOperator, (ids[t])), true);
                 d.operator = n;
             }
-        } else if (c == 5) {
-            uint256[] memory p = new uint256[](1 + r(10));
+        } else if (c == 5 || c == 11) {
+            uint256 m = 1 + r(10);
+            I.PriceTier[] memory pt = new I.PriceTier[](m);
+            uint256[] memory p = new uint256[](m);
+            uint256[] memory ren = new uint256[](m);
             x = 50e6;
-            for (uint256 i; i < p.length; ++i) {
+            for (uint256 i; i < m; ++i) {
                 if (r(3) == 0) p[i] = NFS;
                 else p[i] = x = 1 + r(x);
+                ren[i] = r(4) == 0 ? 0 : r(5e6);
+                pt[i] = I.PriceTier(p[i], ren[i]);
             }
-            go("setLengthPrices", o, abi.encodeCall(Reg.setLengthPrices, (ids[t], p)), isOp);
-            if (ok) tiers[t] = p;
+            go("setLengthPrices", o, abi.encodeCall(Reg.setLengthPrices, (ids[t], pt)), isOp);
+            if (ok) {
+                tiers[t] = p;
+                tierRenewals[t] = ren;
+            }
         } else if (c == 6) {
             x = r(3) == 0 ? NFS : r(4) == 0 ? 0 : 1 + r(50e6);
-            go(
-                "setPremiumPrices",
-                o,
-                abi.encodeCall(Reg.setPremiumPrices, (ids[t], one(labels[l]), num(x))),
-                isOp && len[l] != 0
-            );
+            uint256 ren = r(4) == 0 ? 0 : r(5e6);
+            I.LabelPrice[] memory entries = new I.LabelPrice[](1);
+            entries[0] = I.LabelPrice(labels[l], x, ren);
+            go("setPremiumPrices", o, abi.encodeCall(Reg.setPremiumPrices, (ids[t], entries)), isOp && len[l] != 0);
             if (ok) {
                 ownSet[ke()] = true;
                 ownPrice[ke()] = x;
+                ownRenewal[ke()] = ren;
             }
         } else if (c == 7) {
             go(
@@ -439,6 +462,7 @@ contract MoneyTest is Test {
             if (ok) {
                 ownSet[ke()] = false;
                 ownPrice[ke()] = 0;
+                ownRenewal[ke()] = 0;
             }
         } else if (c == 8) {
             address h = r(2) == 0 ? address(0) : all[r(6)];
@@ -449,14 +473,10 @@ contract MoneyTest is Test {
                 isOp && len[l] != 0
             );
             if (ok) keptFor[ke()] = h;
-        } else if (c <= 10 || (c >= 15 && c <= 18)) {
+        } else if (c <= 10 || (c >= 15 && c <= 17)) {
             bool on = r(8) != 0;
             go("setSalesEnabled", o, abi.encodeCall(Reg.setSalesEnabled, (ids[t], on)), isOp);
             if (ok) d.sales = on;
-        } else if (c == 11) {
-            x = r(4) == 0 ? 0 : r(3e6);
-            go("setAnnualRenewalPrice", o, abi.encodeCall(Reg.setAnnualRenewalPrice, (ids[t], x)), isOp);
-            if (ok) d.annual = x;
         } else if (c == 12) {
             go("setNamespacePayee", o, abi.encodeCall(Reg.setNamespacePayee, (ids[t], to)), isOp);
             if (ok) d.payee = to;
@@ -511,6 +531,9 @@ contract MoneyTest is Test {
 
     function checkName() internal view {
         if (len[l] == 0) return;
+        (uint256 gotP, uint256 gotR) = reg.priceOf(ids[t], labels[l]);
+        assertEq(gotP, price(), "effective first price");
+        assertEq(gotR, renewal(), "effective renewal price");
         Name storage n = held_[k()];
         (uint256 x, uint64 g, I.Status s) = reg.currentToken(ids[t], labels[l]);
         assertEq(g, n.generation, "generation");

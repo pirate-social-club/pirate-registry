@@ -29,9 +29,19 @@ interface ISharedNameRegistryV5 {
     struct SaleConfig {
         address operator;
         address payee;
-        uint256 annualRenewalPrice;
         uint16 pirateFeeBps;
         bool salesEnabled;
+    }
+
+    struct PriceTier {
+        uint256 primaryPrice;
+        uint256 annualRenewalPrice;
+    }
+
+    struct LabelPrice {
+        string label;
+        uint256 primaryPrice;
+        uint256 annualRenewalPrice;
     }
 
     struct Policy {
@@ -175,13 +185,17 @@ interface ISharedNameRegistryV5 {
         uint64 policyRevision
     );
     event NamespacePayeeSet(bytes32 indexed namespaceId, address indexed payee);
-    event AnnualRenewalPriceSet(bytes32 indexed namespaceId, uint256 annualRenewalPrice, uint64 policyRevision);
     event PirateFeeBpsChanged(bytes32 indexed namespaceId, uint16 pirateFeeBps);
     event SalesEnabledSet(bytes32 indexed namespaceId, bool enabled, uint64 policyRevision);
     event SellerSet(bytes32 indexed namespaceId, address indexed seller, bool allowed);
-    event LengthPricesChanged(bytes32 indexed namespaceId, uint256[] prices, uint64 policyRevision);
+    event LengthPricesChanged(bytes32 indexed namespaceId, PriceTier[] prices, uint64 policyRevision);
     event PremiumPriceSet(
-        bytes32 indexed namespaceId, bytes32 indexed nameKey, string label, uint256 price, uint64 policyRevision
+        bytes32 indexed namespaceId,
+        bytes32 indexed nameKey,
+        string label,
+        uint256 price,
+        uint256 annualRenewalPrice,
+        uint64 policyRevision
     );
     event PremiumPriceCleared(
         bytes32 indexed namespaceId, bytes32 indexed nameKey, string label, uint64 policyRevision
@@ -356,22 +370,26 @@ interface ISharedNameRegistryV5 {
     function revokeScope(bytes32 namespaceId, bytes32 communityId, uint64 expectedRevision) external;
     function importNames(bytes32 namespaceId, ImportedName[] calldata entries) external;
 
-    function setPrice(bytes32 namespaceId, uint256 annualPrice) external;
-    function setLengthPrices(bytes32 namespaceId, uint256[] calldata prices) external;
-    function setPremiumPrices(bytes32 namespaceId, string[] calldata labels, uint256[] calldata prices) external;
+    function setLengthPrices(bytes32 namespaceId, PriceTier[] calldata prices) external;
+    function setPremiumPrices(bytes32 namespaceId, LabelPrice[] calldata entries) external;
     function clearPremiumPrices(bytes32 namespaceId, string[] calldata labels) external;
     function setReservations(bytes32 namespaceId, string[] calldata labels, address[] calldata claimants) external;
     function setSalesEnabled(bytes32 namespaceId, bool enabled) external;
     function setSeller(bytes32 namespaceId, address seller, bool allowed) external;
     function isSeller(bytes32 namespaceId, address seller) external view returns (bool);
     function setNamespacePayee(bytes32 namespaceId, address newPayee) external;
-    function setAnnualRenewalPrice(bytes32 namespaceId, uint256 newAnnualRenewalPrice) external;
 
     function authority(bytes32 namespaceId) external view returns (Authority memory);
     function saleConfig(bytes32 namespaceId) external view returns (SaleConfig memory);
-    function lengthPrices(bytes32 namespaceId) external view returns (uint256[] memory);
-    function priceOf(bytes32 namespaceId, string calldata label) external view returns (uint256);
-    function premiumPriceOf(bytes32 namespaceId, string calldata label) external view returns (bool set, uint256 price);
+    function lengthPrices(bytes32 namespaceId) external view returns (PriceTier[] memory);
+    function priceOf(bytes32 namespaceId, string calldata label)
+        external
+        view
+        returns (uint256 primaryPrice, uint256 annualRenewalPrice);
+    function premiumPriceOf(bytes32 namespaceId, string calldata label)
+        external
+        view
+        returns (bool set, uint256 primaryPrice, uint256 annualRenewalPrice);
     function reservedFor(bytes32 namespaceId, string calldata label) external view returns (address);
     function available(bytes32 namespaceId, string calldata label) external view returns (bool);
     function policy(bytes32 namespaceId) external view returns (Policy memory);

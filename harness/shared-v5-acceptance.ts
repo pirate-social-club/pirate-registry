@@ -262,9 +262,20 @@ async function main() {
     };
     await writeReg(0, 'authorizeScope', [cyrScopeAuth, submitter.address, grantSigner.address, 50n, 0n]);
 
-    // Operator sets 8-tier length pricing, enables sales, closes auctioned emoji name, holds for seller, allows seller.
-    await writeReg(6, 'setLengthPrices', [waveNs, [500_000_000n, 200_000_000n, 100_000_000n, 50_000_000n, 25_000_000n, 15_000_000n, 10_000_000n, NFS]]);
-    await writeReg(6, 'setPremiumPrices', [waveNs, ['club'], [NFS]]);
+    // Operator sets 8-tier length pricing (with per-length renewal prices), enables sales, closes auctioned name, holds for seller, allows seller.
+    await writeReg(6, 'setLengthPrices', [waveNs, [
+      { primaryPrice: 500_000_000n, annualRenewalPrice: 50_000_000n },
+      { primaryPrice: 200_000_000n, annualRenewalPrice: 25_000_000n },
+      { primaryPrice: 100_000_000n, annualRenewalPrice: 10_000_000n },
+      { primaryPrice: 50_000_000n, annualRenewalPrice: 5_000_000n },
+      { primaryPrice: 25_000_000n, annualRenewalPrice: 2_000_000n },
+      { primaryPrice: 15_000_000n, annualRenewalPrice: 1_000_000n },
+      { primaryPrice: 10_000_000n, annualRenewalPrice: 500_000n },
+      { primaryPrice: NFS, annualRenewalPrice: renewalPrice },
+    ]]);
+    await writeReg(6, 'setPremiumPrices', [waveNs, [
+      { label: 'club', primaryPrice: NFS, annualRenewalPrice: 75_000_000n },
+    ]]);
     await writeReg(6, 'setReservations', [waveNs, ['club'], [seller.address]]);
     await writeReg(6, 'setSeller', [waveNs, seller.address, true]);
     await writeReg(6, 'setSalesEnabled', [waveNs, true]);
@@ -311,10 +322,25 @@ async function main() {
     const longestEmojiToken = await claimAndVerify(waveTld, waveScopeAuth, waveAuthHash, 'xn--1-2sn79w2xa4388nla07qpdx1dncvem88f85a00gzshxprzhai6gta8d13c', 'req-longest');
     const cyrillicToken = await claimAndVerify(cyrillicTld, cyrScopeAuth, cyrillicAuthHash, 'nightowl', 'req-cyr');
 
-    // Public register() buys 1-emoji name (xn--qg8h) at 1-letter tier; seller sells auctioned closed name (club) and coin-store name (price=0).
-    await writeReg(8, 'register', [waveNs, 'xn--qg8h', 1, buyer.address, 500_000_000n, renewalPrice, now0 + 3600n]);
+    // Public register() buys 1-emoji name (xn--qg8h) at 1-letter tier (500e6 primary, 50e6 renewal);
+    // seller sells auctioned closed name (club -> 75e6 renewal) and coin-store name (abc -> 10e6 renewal, price=0).
+    await writeReg(8, 'register', [waveNs, 'xn--qg8h', 1, buyer.address, 500_000_000n, 50_000_000n, now0 + 3600n]);
     await writeReg(9, 'sell', [waveNs, 'club', 2, buyer.address, 1_000_000_000n]);
     await writeReg(9, 'sell', [waveNs, 'abc', 1, buyer.address, 0n]);
+    const [clubTokenId] = await publicClient.readContract({
+      address: registry, abi: v5Artifact.abi, functionName: 'currentToken', args: [waveNs, 'club'],
+    }) as [bigint, bigint, number];
+    const [abcTokenId] = await publicClient.readContract({
+      address: registry, abi: v5Artifact.abi, functionName: 'currentToken', args: [waveNs, 'abc'],
+    }) as [bigint, bigint, number];
+    assert.equal(
+      await publicClient.readContract({ address: registry, abi: v5Artifact.abi, functionName: 'lockedRenewalPrice', args: [clubTokenId] }),
+      75_000_000n,
+    );
+    assert.equal(
+      await publicClient.readContract({ address: registry, abi: v5Artifact.abi, functionName: 'lockedRenewalPrice', args: [abcTokenId] }),
+      10_000_000n,
+    );
 
     // Set DNS A record on emoji name and resolve through resolveSharedNameV5!
     await writeReg(5, 'setRecord', [eightEmojiToken, dnsKey('', RRTYPE.A), encodeRRset({ ttl: 300, rdatas: [encodeA('203.0.113.42')] })]);

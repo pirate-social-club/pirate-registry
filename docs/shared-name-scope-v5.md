@@ -21,6 +21,10 @@
    - `sell(namespaceId, label, years_, recipient, price)` allows an operator-approved seller (for auctions or alternate-currency stores) to mint an unregistered or Released name while sales are enabled and authority is open, never touching active or grace names. Held names require reservation for `recipient` or `msg.sender`; per-label `NOT_FOR_SALE` names require reservation for `msg.sender`; length-closed names are allowed. Any finite price in the registry (including `sell(..., price)`, length tiers, and per-label prices) is at most `type(uint128).max`. Positive `price` is paid by the seller and split via `pirateFeeBps`; `price == 0` performs no token transfer and counts against the namespace `totalClaimLimit`. Renewal price locks and `NameRegistered` emits with `price` as both `primaryPrice` and `cost`.
 6. Authority lifetime ceiling:
    - `MAX_AUTHORITY_LIFETIME` is raised from 30 days to `730 days` (matching Handshake's 2-year renewal period), while per-TLD `maxAuthorityLifetime` still allows shorter caps such as 30 days.
+7. Per-length and per-name renewal prices:
+   - Length tiers (`PriceTier { primaryPrice, annualRenewalPrice }`, up to `MAX_LENGTH_TIERS = 10`) and per-label overrides (`LabelPrice { label, primaryPrice, annualRenewalPrice }`) store and set first-year and annual renewal prices as pairs; `SaleConfig.annualRenewalPrice`, `setAnnualRenewalPrice`, `AnnualRenewalPriceSet`, and one-amount `setPrice` are removed.
+   - One internal lookup (`_pricePairFor`) serves `claimFreeName`, `register`, `sell`, `priceOf`, `quote`, and `quotePaid`, decoding the label once per call. Renewal prices allow `0..type(uint128).max` in any order and are validated before the `NOT_FOR_SALE` primary skip; existing tokens stay locked to the renewal rate recorded at issuance until released.
+   - `registerNamespace` seeds tier 0 to `(NOT_FOR_SALE, initialAnnualRenewalPrice_)`. `setNamespaceOperator` resets tiers to `(NOT_FOR_SALE, newAnnualRenewalPrice)` and advances `_overrideEpochs` when `retireOperatorPolicy` is true, and keeps the full price book (requiring `newAnnualRenewalPrice == 0`) when false. `quotePaid` computes `totalCost` only when `primaryPrice` is finite and strictly positive.
 
 ## Measured Local EVM Gas Table (solc 0.8.30, optimizer 200 runs, steady state)
 
@@ -28,13 +32,13 @@ Measured in `test/shared/SharedNameV5Features.t.sol:testGasTableV5` (warm namesp
 
 | Label | `claimFreeName` | `register` | `sell` |
 | --- | --- | --- | --- |
-| Plain (`nightowl`, 8 bytes, 8 visible) | 336,748 | 268,296 | 269,216 |
-| One emoji (`xn--qg8h`, 8 bytes, 1 visible) | 344,724 | 276,280 | 277,200 |
-| Longest emoji (`xn--1-2sn79w2xa4388nla07qpdx1dncvem88f85a00gzshxprzhai6gta8d13c`, 63 bytes, 19 visible) | 555,741 | 487,284 | 488,204 |
+| Plain (`nightowl`, 8 bytes, 8 visible) | 336,846 | 266,388 | 272,362 |
+| One emoji (`xn--qg8h`, 8 bytes, 1 visible) | 344,822 | 274,372 | 280,335 |
+| Longest emoji (`xn--1-2sn79w2xa4388nla07qpdx1dncvem88f85a00gzshxprzhai6gta8d13c`, 63 bytes, 19 visible) | 555,838 | 485,376 | 491,350 |
 
 MegaETH prices storage writes differently from local EVM; re-measure `claimFreeName` on MegaETH testnet (`6343`) before locking production `gasLimit`.
 
 ## Bytecode Size (MegaETH Ceilings)
 
-- Runtime bytecode: `48,803` bytes (MegaETH ceiling `524,288` bytes, headroom `475,485` bytes).
-- Complete initcode (creation + 3 constructor args): `50,398` bytes (MegaETH ceiling `548,864` bytes, headroom `498,466` bytes).
+- Runtime bytecode: `49,386` bytes (MegaETH ceiling `524,288` bytes, headroom `474,902` bytes).
+- Complete initcode (creation + 3 constructor args): `50,981` bytes (MegaETH ceiling `548,864` bytes, headroom `497,883` bytes).

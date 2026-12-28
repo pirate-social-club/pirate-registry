@@ -94,9 +94,18 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
         out[0] = v;
     }
 
-    function _oneUint(uint256 v) private pure returns (uint256[] memory out) {
-        out = new uint256[](1);
-        out[0] = v;
+    function _oneTier(uint256 primary, uint256 renewal) private pure returns (IShared.PriceTier[] memory out) {
+        out = new IShared.PriceTier[](1);
+        out[0] = IShared.PriceTier(primary, renewal);
+    }
+
+    function _onePrem(string memory label, uint256 primary, uint256 renewal)
+        private
+        pure
+        returns (IShared.LabelPrice[] memory out)
+    {
+        out = new IShared.LabelPrice[](1);
+        out[0] = IShared.LabelPrice(label, primary, renewal);
     }
 
     function _oneAddr(address v) private pure returns (address[] memory out) {
@@ -123,15 +132,15 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
             true,
             bytes32(0)
         );
-        uint256[] memory tiers = new uint256[](8);
-        tiers[0] = 500e6; // 1 visible char
-        tiers[1] = 200e6; // 2 visible chars
-        tiers[2] = 100e6; // 3 visible chars
-        tiers[3] = 50e6; // 4 visible chars
-        tiers[4] = 25e6; // 5 visible chars
-        tiers[5] = 15e6; // 6 visible chars
-        tiers[6] = 10e6; // 7 visible chars
-        tiers[7] = NFS; // 8+ visible chars (free-claimable)
+        IShared.PriceTier[] memory tiers = new IShared.PriceTier[](8);
+        tiers[0] = IShared.PriceTier(500e6, RENEWAL_PRICE); // 1 visible char
+        tiers[1] = IShared.PriceTier(200e6, RENEWAL_PRICE); // 2 visible chars
+        tiers[2] = IShared.PriceTier(100e6, RENEWAL_PRICE); // 3 visible chars
+        tiers[3] = IShared.PriceTier(50e6, RENEWAL_PRICE); // 4 visible chars
+        tiers[4] = IShared.PriceTier(25e6, RENEWAL_PRICE); // 5 visible chars
+        tiers[5] = IShared.PriceTier(15e6, RENEWAL_PRICE); // 6 visible chars
+        tiers[6] = IShared.PriceTier(10e6, RENEWAL_PRICE); // 7 visible chars
+        tiers[7] = IShared.PriceTier(NFS, RENEWAL_PRICE); // 8+ visible chars (free-claimable)
         vm.startPrank(op);
         registry.setLengthPrices(id, tiers);
         registry.setSalesEnabled(id, true);
@@ -164,17 +173,22 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
         assertEq(registry.visibleLength("xn--"), 0);
 
         // One emoji costs what one letter costs; xn--qg8h is NOT free despite being 8 ASCII bytes!
-        assertEq(registry.priceOf(id, ONE_EMOJI), registry.priceOf(id, "a"));
-        assertEq(registry.priceOf(id, ONE_EMOJI), 500e6);
+        (uint256 emojiP, uint256 emojiR) = registry.priceOf(id, ONE_EMOJI);
+        (uint256 aP, uint256 aR) = registry.priceOf(id, "a");
+        assertEq(emojiP, aP);
+        assertEq(emojiR, aR);
+        assertEq(emojiP, 500e6);
         assertFalse(registry.quote(id, COMMUNITY, ONE_EMOJI).issuanceEnabled);
         _expectSubmit(IShared.InvalidClaim.selector, _claimFor(id, COMMUNITY, ONE_EMOJI, holder));
 
         // Seven emoji are NOT free and cost the 7-letter tier; eight emoji ARE free.
-        assertEq(registry.priceOf(id, SEVEN_EMOJI), 10e6);
+        (uint256 sevenP,) = registry.priceOf(id, SEVEN_EMOJI);
+        assertEq(sevenP, 10e6);
         assertFalse(registry.quote(id, COMMUNITY, SEVEN_EMOJI).issuanceEnabled);
         _expectSubmit(IShared.InvalidClaim.selector, _claimFor(id, COMMUNITY, SEVEN_EMOJI, holder));
 
-        assertEq(registry.priceOf(id, EIGHT_EMOJI), NFS);
+        (uint256 eightP,) = registry.priceOf(id, EIGHT_EMOJI);
+        assertEq(eightP, NFS);
         assertTrue(registry.quote(id, COMMUNITY, EIGHT_EMOJI).issuanceEnabled);
         uint256 eightId = _submit(_claimFor(id, COMMUNITY, EIGHT_EMOJI, holder));
         assertEq(registry.ownerOf(eightId), holder);
@@ -187,12 +201,13 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
 
         // Own price (setPremiumPrices), reserved (NOT_FOR_SALE), and held (setReservations) all work with emoji.
         vm.startPrank(op);
-        registry.setPremiumPrices(id, _oneStr(SEVEN_EMOJI), _oneUint(77e6));
-        registry.setPremiumPrices(id, _oneStr(MIXED_NIGHTOWL_WAVE), _oneUint(NFS));
+        registry.setPremiumPrices(id, _onePrem(SEVEN_EMOJI, 77e6, RENEWAL_PRICE));
+        registry.setPremiumPrices(id, _onePrem(MIXED_NIGHTOWL_WAVE, NFS, RENEWAL_PRICE));
         registry.setReservations(id, _oneStr(EIGHT_MIXED_EMOJI), _oneAddr(buyer));
         vm.stopPrank();
 
-        assertEq(registry.priceOf(id, SEVEN_EMOJI), 77e6);
+        (uint256 premSevenP,) = registry.priceOf(id, SEVEN_EMOJI);
+        assertEq(premSevenP, 77e6);
         vm.prank(buyer);
         uint256 premEmojiId = registry.register(id, SEVEN_EMOJI, 1, buyer, 77e6, RENEWAL_PRICE, vm.getBlockTimestamp());
         assertEq(registry.ownerOf(premEmojiId), buyer);
@@ -499,10 +514,10 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
 
         // Auction pattern: close name with NOT_FOR_SALE, reserve for seller (auction contract), sell at winning bid!
         vm.startPrank(op);
-        registry.setPremiumPrices(tldA, _oneStr("club"), _oneUint(NFS)); // closed, not held
-        registry.setPremiumPrices(tldA, _oneStr("vip"), _oneUint(NFS)); // closed, held for winner (NOT seller)
+        registry.setPremiumPrices(tldA, _onePrem("club", NFS, RENEWAL_PRICE)); // closed, not held
+        registry.setPremiumPrices(tldA, _onePrem("vip", NFS, RENEWAL_PRICE)); // closed, held for winner (NOT seller)
         registry.setReservations(tldA, _oneStr("vip"), _oneAddr(winner));
-        registry.setPremiumPrices(tldA, _oneStr("auction1"), _oneUint(NFS)); // closed, held for seller!
+        registry.setPremiumPrices(tldA, _onePrem("auction1", NFS, RENEWAL_PRICE)); // closed, held for seller!
         registry.setReservations(tldA, _oneStr("auction1"), _oneAddr(seller));
         registry.setReservations(tldA, _oneStr("heldwin"), _oneAddr(winner)); // open price, held for winner
         registry.setReservations(tldA, _oneStr("heldstr"), _oneAddr(stranger)); // open price, held for stranger
@@ -625,7 +640,7 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
 
         // Replacing operator with retireOperatorPolicy = false keeps seller list, disables sales until newOp re-enables.
         vm.prank(admin);
-        registry.setNamespaceOperator(id, newOp, payee, RENEWAL_PRICE, false);
+        registry.setNamespaceOperator(id, newOp, payee, 0, false);
         assertTrue(registry.isSeller(id, seller));
         vm.prank(seller);
         vm.expectRevert(IShared.SalesDisabled.selector);
@@ -739,7 +754,7 @@ contract SharedNameV5FeaturesTest is SharedNameRegistryV5TestBase {
         bytes32 buyNs = _setupSalesTld("gasbuy", 1000);
         bytes32 sellNs = _setupSalesTld("gassell", 1000);
         vm.prank(op);
-        registry.setPrice(buyNs, 10e6); // make all lengths (1..63) buyable for register() measurement
+        registry.setLengthPrices(buyNs, _oneTier(10e6, RENEWAL_PRICE)); // make all lengths (1..63) buyable for register() measurement
         vm.prank(op);
         registry.setSeller(sellNs, seller, true);
         _fund(buyer, 10_000e6);

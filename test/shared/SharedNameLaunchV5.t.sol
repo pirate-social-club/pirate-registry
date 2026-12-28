@@ -40,13 +40,22 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
     address internal memberA = makeAddr("member-community-a");
     address internal memberB = makeAddr("member-community-b");
 
-    function _oneStr(string memory value) private pure returns (string[] memory out) {
-        out = new string[](1);
-        out[0] = value;
+    function _oneTier(uint256 primary, uint256 renewal) private pure returns (IShared.PriceTier[] memory out) {
+        out = new IShared.PriceTier[](1);
+        out[0] = IShared.PriceTier(primary, renewal);
     }
 
-    function _oneUint(uint256 value) private pure returns (uint256[] memory out) {
-        out = new uint256[](1);
+    function _onePrem(string memory label, uint256 primary, uint256 renewal)
+        private
+        pure
+        returns (IShared.LabelPrice[] memory out)
+    {
+        out = new IShared.LabelPrice[](1);
+        out[0] = IShared.LabelPrice(label, primary, renewal);
+    }
+
+    function _oneStr(string memory value) private pure returns (string[] memory out) {
+        out = new string[](1);
         out[0] = value;
     }
 
@@ -75,12 +84,15 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         bytes32 secondNs = _admitCommunityTld("clubtld", 1500);
 
         // Launch defaults: sales disabled and length tier closed to paid sale,
-        // while 8+ free claims are eligible.
+        // while 8+ free claims are eligible with the seeded renewal rate.
         assertFalse(registry.saleConfig(pirateNs).salesEnabled);
-        uint256[] memory tiers = registry.lengthPrices(pirateNs);
+        IShared.PriceTier[] memory tiers = registry.lengthPrices(pirateNs);
         assertEq(tiers.length, 1);
-        assertEq(tiers[0], NFS);
-        assertEq(registry.priceOf(pirateNs, "memberone"), NFS);
+        assertEq(tiers[0].primaryPrice, NFS);
+        assertEq(tiers[0].annualRenewalPrice, RENEWAL_PRICE);
+        (uint256 p0, uint256 r0) = registry.priceOf(pirateNs, "memberone");
+        assertEq(p0, NFS);
+        assertEq(r0, RENEWAL_PRICE);
 
         // Two members from different communities claim through the single platform scope
         // without any recipient signature.
@@ -114,15 +126,15 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         registry.register(communityNs, "four", 1, buyer, 100e6, RENEWAL_PRICE, vm.getBlockTimestamp());
 
         // Operator configures 1..3 closed, 4-char = 50e6, 5..7 = 20e6, 8+ closed (free-only).
-        uint256[] memory prices = new uint256[](8);
-        prices[0] = NFS;
-        prices[1] = NFS;
-        prices[2] = NFS;
-        prices[3] = 50e6;
-        prices[4] = 20e6;
-        prices[5] = 20e6;
-        prices[6] = 20e6;
-        prices[7] = NFS;
+        IShared.PriceTier[] memory prices = new IShared.PriceTier[](8);
+        prices[0] = IShared.PriceTier(NFS, RENEWAL_PRICE);
+        prices[1] = IShared.PriceTier(NFS, RENEWAL_PRICE);
+        prices[2] = IShared.PriceTier(NFS, RENEWAL_PRICE);
+        prices[3] = IShared.PriceTier(50e6, RENEWAL_PRICE);
+        prices[4] = IShared.PriceTier(20e6, RENEWAL_PRICE);
+        prices[5] = IShared.PriceTier(20e6, RENEWAL_PRICE);
+        prices[6] = IShared.PriceTier(20e6, RENEWAL_PRICE);
+        prices[7] = IShared.PriceTier(NFS, RENEWAL_PRICE);
 
         uint64 revBefore = registry.policy(communityNs).revision;
         vm.startPrank(communityOperator);
@@ -173,11 +185,9 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         // Operator tries every power against .pirate and every governance power -> all revert Unauthorized.
         vm.startPrank(communityOperator);
         vm.expectRevert(IShared.Unauthorized.selector);
-        registry.setPrice(pirateNs, 10e6);
+        registry.setLengthPrices(pirateNs, _oneTier(10e6, RENEWAL_PRICE));
         vm.expectRevert(IShared.Unauthorized.selector);
-        registry.setLengthPrices(pirateNs, _oneUint(10e6));
-        vm.expectRevert(IShared.Unauthorized.selector);
-        registry.setPremiumPrices(pirateNs, _oneStr("memberone"), _oneUint(10e6));
+        registry.setPremiumPrices(pirateNs, _onePrem("memberone", 10e6, RENEWAL_PRICE));
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.clearPremiumPrices(pirateNs, _oneStr("memberone"));
         vm.expectRevert(IShared.Unauthorized.selector);
@@ -186,8 +196,6 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         registry.setSalesEnabled(pirateNs, true);
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.setNamespacePayee(pirateNs, communityPayee);
-        vm.expectRevert(IShared.Unauthorized.selector);
-        registry.setAnnualRenewalPrice(pirateNs, 1e6);
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.configurePolicy(communityNs, 999, 1);
         vm.expectRevert(IShared.Unauthorized.selector);
@@ -214,11 +222,11 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
 
     function testPositiveLengthTierBlocksFreeClaimsEvenWhileSalesPaused() public {
         bytes32 communityNs = _admitCommunityTld("paused", 1000);
-        uint256[] memory prices = new uint256[](8);
+        IShared.PriceTier[] memory prices = new IShared.PriceTier[](8);
         for (uint256 i; i < 7; ++i) {
-            prices[i] = NFS;
+            prices[i] = IShared.PriceTier(NFS, RENEWAL_PRICE);
         }
-        prices[7] = 10e6; // positive price for 8+ labels while salesEnabled remains false
+        prices[7] = IShared.PriceTier(10e6, RENEWAL_PRICE); // positive price for 8+ labels while salesEnabled remains false
 
         vm.prank(communityOperator);
         registry.setLengthPrices(communityNs, prices);
@@ -235,11 +243,12 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         // Setting a 0-price premium overrides the positive length tier for scoped free claim,
         // while still disallowing permissionless public register (which requires a positive price).
         vm.startPrank(communityOperator);
-        registry.setPremiumPrices(communityNs, _oneStr("eightchr"), _oneUint(0));
+        registry.setPremiumPrices(communityNs, _onePrem("eightchr", 0, RENEWAL_PRICE));
         registry.setSalesEnabled(communityNs, true);
         vm.stopPrank();
 
         assertFalse(registry.quotePaid(communityNs, "eightchr", 1).purchasable);
+        assertEq(registry.quotePaid(communityNs, "eightchr", 3).totalCost, 0);
         vm.prank(buyer);
         vm.expectRevert(IShared.NotForSale.selector);
         registry.register(communityNs, "eightchr", 1, buyer, type(uint256).max, RENEWAL_PRICE, vm.getBlockTimestamp());
@@ -254,13 +263,13 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         // Zero price in length tier is rejected (public sales require strictly positive prices).
         vm.prank(communityOperator);
         vm.expectRevert(IShared.InvalidPrices.selector);
-        registry.setPrice(communityNs, 0);
+        registry.setLengthPrices(communityNs, _oneTier(0, RENEWAL_PRICE));
 
         // Rising finite prices across NOT_FOR_SALE gaps are rejected.
-        uint256[] memory bad = new uint256[](3);
-        bad[0] = 10e6;
-        bad[1] = NFS;
-        bad[2] = 20e6;
+        IShared.PriceTier[] memory bad = new IShared.PriceTier[](3);
+        bad[0] = IShared.PriceTier(10e6, RENEWAL_PRICE);
+        bad[1] = IShared.PriceTier(NFS, RENEWAL_PRICE);
+        bad[2] = IShared.PriceTier(20e6, RENEWAL_PRICE);
         vm.prank(communityOperator);
         vm.expectRevert(IShared.InvalidPrices.selector);
         registry.setLengthPrices(communityNs, bad);
@@ -269,13 +278,13 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         string[] memory labels = new string[](2);
         labels[0] = "official1";
         labels[1] = "official2";
-        uint256[] memory blockPrices = new uint256[](2);
-        blockPrices[0] = NFS;
-        blockPrices[1] = 25e6;
+        IShared.LabelPrice[] memory entries = new IShared.LabelPrice[](2);
+        entries[0] = IShared.LabelPrice("official1", NFS, RENEWAL_PRICE);
+        entries[1] = IShared.LabelPrice("official2", 25e6, RENEWAL_PRICE);
 
         uint64 rev0 = registry.policy(communityNs).revision;
         vm.prank(communityOperator);
-        registry.setPremiumPrices(communityNs, labels, blockPrices);
+        registry.setPremiumPrices(communityNs, entries);
         assertEq(registry.policy(communityNs).revision, rev0 + 1);
 
         // Explicit NOT_FOR_SALE premium blocks free claim, unlike default closed length tier.
@@ -310,9 +319,9 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         bytes32 nsB = _namespaceWith("tldb", false, communityOperator, otherPayee, 1000, 7 days, 8);
 
         vm.startPrank(communityOperator);
-        registry.setPrice(nsA, 100e6);
+        registry.setLengthPrices(nsA, _oneTier(100e6, RENEWAL_PRICE));
         registry.setSalesEnabled(nsA, true);
-        registry.setPrice(nsB, 100e6);
+        registry.setLengthPrices(nsB, _oneTier(100e6, RENEWAL_PRICE));
         registry.setSalesEnabled(nsB, true);
         vm.stopPrank();
 
@@ -389,7 +398,7 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
     function testRebindClearsOperatorDisablesSalesSetsNewPayeeAndPreservesOwed() public {
         bytes32 communityNs = _admitCommunityTld("rebind", 1000);
         vm.startPrank(communityOperator);
-        registry.setPrice(communityNs, 100e6);
+        registry.setLengthPrices(communityNs, _oneTier(100e6, RENEWAL_PRICE));
         registry.setSalesEnabled(communityNs, true);
         vm.stopPrank();
 
@@ -480,7 +489,7 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         vm.expectRevert(IShared.Unauthorized.selector);
         registry.revokeScope(thirtyNs, COMMUNITY, 1);
         vm.expectRevert(IShared.Unauthorized.selector);
-        registry.setPrice(thirtyNs, 10e6);
+        registry.setLengthPrices(thirtyNs, _oneTier(10e6, RENEWAL_PRICE));
         vm.stopPrank();
     }
 
@@ -836,18 +845,18 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         // - short 4-char label priced at 50e6 via length tier
         // - specific 8+ label "flagship" priced at 250e6 via per-label premium
         // - ordinary 8+ labels remain NOT_FOR_SALE on paid path and free via claimFreeName.
-        uint256[] memory tiers = new uint256[](8);
-        tiers[0] = NFS;
-        tiers[1] = NFS;
-        tiers[2] = NFS;
-        tiers[3] = 50e6;
-        tiers[4] = 20e6;
-        tiers[5] = 20e6;
-        tiers[6] = 20e6;
-        tiers[7] = NFS;
+        IShared.PriceTier[] memory tiers = new IShared.PriceTier[](8);
+        tiers[0] = IShared.PriceTier(NFS, RENEWAL_PRICE);
+        tiers[1] = IShared.PriceTier(NFS, RENEWAL_PRICE);
+        tiers[2] = IShared.PriceTier(NFS, RENEWAL_PRICE);
+        tiers[3] = IShared.PriceTier(50e6, RENEWAL_PRICE);
+        tiers[4] = IShared.PriceTier(20e6, RENEWAL_PRICE);
+        tiers[5] = IShared.PriceTier(20e6, RENEWAL_PRICE);
+        tiers[6] = IShared.PriceTier(20e6, RENEWAL_PRICE);
+        tiers[7] = IShared.PriceTier(NFS, RENEWAL_PRICE);
         vm.startPrank(communityOperator);
         registry.setLengthPrices(clubNs, tiers);
-        registry.setPremiumPrices(clubNs, _oneStr("flagship"), _oneUint(250e6));
+        registry.setPremiumPrices(clubNs, _onePrem("flagship", 250e6, RENEWAL_PRICE));
         registry.setSalesEnabled(clubNs, true);
         vm.stopPrank();
 
@@ -979,19 +988,17 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         // Each operator independently configures primary prices and its own annual renewal rate
         // without any Pirate admin transaction and without cross-namespace access.
         vm.startPrank(opMusic);
-        registry.setPrice(musicNs, 100e6);
-        registry.setAnnualRenewalPrice(musicNs, 100_000); // $0.10/yr
+        registry.setLengthPrices(musicNs, _oneTier(100e6, 100_000)); // $0.10/yr
         registry.setSalesEnabled(musicNs, true);
         vm.expectRevert(IShared.Unauthorized.selector);
-        registry.setAnnualRenewalPrice(artNs, 9e6);
+        registry.setLengthPrices(artNs, _oneTier(100e6, 9e6));
         vm.stopPrank();
 
         vm.startPrank(opArt);
-        registry.setPrice(artNs, 25e6);
-        registry.setAnnualRenewalPrice(artNs, 2e6); // $2.00/yr
+        registry.setLengthPrices(artNs, _oneTier(25e6, 2e6)); // $2.00/yr
         registry.setSalesEnabled(artNs, true);
         vm.expectRevert(IShared.Unauthorized.selector);
-        registry.setAnnualRenewalPrice(musicNs, 9e6);
+        registry.setLengthPrices(musicNs, _oneTier(25e6, 9e6));
         vm.stopPrank();
 
         // Buy the exact same label "star" on both TLDs:
@@ -1034,7 +1041,7 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
     function testPremiumFirstYearThenCheapRenewalAndPriceChangesBetweenQuoteAndMint() public {
         bytes32 clubNs = _admitCommunityTld("club", 1000);
         vm.startPrank(communityOperator);
-        registry.setPremiumPrices(clubNs, _oneStr("flagship"), _oneUint(250e6));
+        registry.setPremiumPrices(clubNs, _onePrem("flagship", 250e6, RENEWAL_PRICE));
         registry.setSalesEnabled(clubNs, true);
         vm.stopPrank();
 
@@ -1050,17 +1057,15 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
 
         // Operator raises primary price between quote and mint -> reverts CostAboveMax.
         vm.prank(communityOperator);
-        registry.setPremiumPrices(clubNs, _oneStr("flagship"), _oneUint(300e6));
+        registry.setPremiumPrices(clubNs, _onePrem("flagship", 300e6, RENEWAL_PRICE));
         vm.prank(buyer);
         vm.expectRevert(abi.encodeWithSelector(IShared.CostAboveMax.selector, 300e6, 250e6));
         registry.register(clubNs, "flagship", 1, buyer, q1.totalCost, q1.annualRenewalPrice, vm.getBlockTimestamp());
 
         // Restore primary to 250e6, then operator raises annualRenewalPrice between quote and mint:
         // even for a 1-year purchase where cost == 250e6, register MUST revert RenewalPriceAboveMax!
-        vm.startPrank(communityOperator);
-        registry.setPremiumPrices(clubNs, _oneStr("flagship"), _oneUint(250e6));
-        registry.setAnnualRenewalPrice(clubNs, 5e6);
-        vm.stopPrank();
+        vm.prank(communityOperator);
+        registry.setPremiumPrices(clubNs, _onePrem("flagship", 250e6, 5e6));
         vm.prank(buyer);
         vm.expectRevert(abi.encodeWithSelector(IShared.RenewalPriceAboveMax.selector, 5e6, RENEWAL_PRICE));
         registry.register(clubNs, "flagship", 1, buyer, q1.totalCost, q1.annualRenewalPrice, vm.getBlockTimestamp());
@@ -1068,8 +1073,10 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         // Free-claim grant quoted before an operator renewal-rate change also reverts RevisionMismatch!
         IShared.FreeClaim memory freeBeforeReprice = _claimFor(clubNs, COMMUNITY, "ordinary8", memberA);
         bytes memory freeSig = _signGrant(freeBeforeReprice);
-        vm.prank(communityOperator);
-        registry.setAnnualRenewalPrice(clubNs, RENEWAL_PRICE);
+        vm.startPrank(communityOperator);
+        registry.setLengthPrices(clubNs, _oneTier(NFS, 5e6));
+        registry.setPremiumPrices(clubNs, _onePrem("flagship", 250e6, RENEWAL_PRICE));
+        vm.stopPrank();
         vm.expectRevert(IShared.RevisionMismatch.selector);
         vm.prank(submitter);
         registry.claimFreeName(freeBeforeReprice, freeSig);
@@ -1083,10 +1090,8 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
 
         // Operator later raises renewal rate to 10e6 and primary to 500e6, and buyer transfers NFT:
         // new holder STILL renews cheaply at the locked 0.10e6 rate!
-        vm.startPrank(communityOperator);
-        registry.setAnnualRenewalPrice(clubNs, 10e6);
-        registry.setPremiumPrices(clubNs, _oneStr("flagship"), _oneUint(500e6));
-        vm.stopPrank();
+        vm.prank(communityOperator);
+        registry.setPremiumPrices(clubNs, _onePrem("flagship", 500e6, 10e6));
 
         vm.prank(buyer);
         registry.transferFrom(buyer, memberA, id);
@@ -1131,8 +1136,7 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
             1
         );
         vm.startPrank(admin);
-        registry.setAnnualRenewalPrice(pirateNs, 250_000);
-        registry.setPremiumPrices(pirateNs, _oneStr("memberone"), _oneUint(5e6));
+        registry.setPremiumPrices(pirateNs, _onePrem("memberone", 5e6, 250_000));
         registry.setSalesEnabled(pirateNs, true);
         vm.stopPrank();
 
@@ -1171,7 +1175,7 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
 
         // Zero-cost renewal also emits ERC-4906 MetadataUpdate.
         vm.prank(admin);
-        registry.setAnnualRenewalPrice(maxNs, 0);
+        registry.setLengthPrices(maxNs, _oneTier(NFS, 0));
         uint256 freeRenewalId = _submit(_claimFor(maxNs, COMMUNITY, "ordinary8", memberB));
         vm.expectEmit(false, false, false, true, address(registry));
         emit IERC4906.MetadataUpdate(freeRenewalId);

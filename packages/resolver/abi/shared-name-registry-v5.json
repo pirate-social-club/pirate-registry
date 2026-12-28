@@ -1,44 +1,44 @@
 {
   "schema": "pirate.shared-registry-v5-abi/1",
   "protocolVersion": 5,
-  "sourceSha256": "20c73c188a44e18c5a241c68a4dd719c6c8f9f26b066179bb478fc5f38976b90",
-  "abiSha256": "ae8d625e8f30f9e8d26d2d124ed7c4cfd3f6b2657cc47e8c4f670e76f82aafa9",
-  "initCodeSha256": "e62e800ed73ec4ae75203fef8d50b960ba4c831ac6ef6031b0a35907eb24af92",
-  "runtimeTemplateSha256": "23bd01a96333de489c95483ac4fc0b54464d97e797256667d815ec8fcad7a9f7",
-  "initCodeBytes": 50302,
+  "sourceSha256": "193d529f147cf55dd1c75b2c3ef0584f468ebea7494cb33e197db1bbe10ffce6",
+  "abiSha256": "40bef5dcd3ea1e763857273422557a0ba141654ad2782071b81177815b912866",
+  "initCodeSha256": "a8ef1a29356686858120a8654c00dbbfcbd5090a286f3d15b456eefad19d66da",
+  "runtimeTemplateSha256": "0e1576832c8087a1ddae41d687b6756dbb86b36bbbab5c88ef8b98849ffb6c43",
+  "initCodeBytes": 50885,
   "constructorArgsBytes": 96,
-  "completeInitCodeBytes": 50398,
-  "runtimeBytes": 48803,
+  "completeInitCodeBytes": 50981,
+  "runtimeBytes": 49386,
   "immutables": {
     "paymentTokenOffsets": [
-      2223,
-      7507,
-      7786,
-      8359,
-      9682,
-      10586,
-      14251,
-      18612,
-      24042
+      2154,
+      7225,
+      7504,
+      8087,
+      9436,
+      10340,
+      14226,
+      18538,
+      23485
     ],
-    "domainSeparatorOffset": 34759,
-    "chainIdOffset": 34717,
-    "verifyingContractOffset": 34675,
-    "hashedNameOffset": 34840,
-    "hashedVersionOffset": 34880
+    "domainSeparatorOffset": 35069,
+    "chainIdOffset": 35027,
+    "verifyingContractOffset": 34985,
+    "hashedNameOffset": 35150,
+    "hashedVersionOffset": 35190
   },
   "sizes": {
-    "runtimeBytes": 48803,
+    "runtimeBytes": 49386,
     "megaEthMaxRuntimeBytes": 524288,
-    "runtimeMarginBytes": 475485,
-    "creationCodeBytes": 50302,
+    "runtimeMarginBytes": 474902,
+    "creationCodeBytes": 50885,
     "constructorArgsBytes": 96,
-    "completeInitCodeBytes": 50398,
+    "completeInitCodeBytes": 50981,
     "megaEthMaxInitCodeBytes": 548864,
-    "initCodeMarginBytes": 498466,
+    "initCodeMarginBytes": 497883,
     "ethereumEip170Bytes": 24576,
     "exceedsEthereumEip170": true,
-    "deltaVsEthereumEip170Bytes": 24227
+    "deltaVsEthereumEip170Bytes": 24810
   },
   "abi": [
     {
@@ -1013,8 +1013,20 @@
       "outputs": [
         {
           "name": "",
-          "type": "uint256[]",
-          "internalType": "uint256[]"
+          "type": "tuple[]",
+          "internalType": "struct ISharedNameRegistryV5.PriceTier[]",
+          "components": [
+            {
+              "name": "primaryPrice",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "annualRenewalPrice",
+              "type": "uint256",
+              "internalType": "uint256"
+            }
+          ]
         }
       ],
       "stateMutability": "view"
@@ -1296,7 +1308,12 @@
           "internalType": "bool"
         },
         {
-          "name": "price",
+          "name": "primaryPrice",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "annualRenewalPrice",
           "type": "uint256",
           "internalType": "uint256"
         }
@@ -1320,7 +1337,12 @@
       ],
       "outputs": [
         {
-          "name": "",
+          "name": "primaryPrice",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "annualRenewalPrice",
           "type": "uint256",
           "internalType": "uint256"
         }
@@ -2069,11 +2091,6 @@
               "internalType": "address"
             },
             {
-              "name": "annualRenewalPrice",
-              "type": "uint256",
-              "internalType": "uint256"
-            },
-            {
               "name": "pirateFeeBps",
               "type": "uint16",
               "internalType": "uint16"
@@ -2256,24 +2273,6 @@
     },
     {
       "type": "function",
-      "name": "setAnnualRenewalPrice",
-      "inputs": [
-        {
-          "name": "namespaceId",
-          "type": "bytes32",
-          "internalType": "bytes32"
-        },
-        {
-          "name": "newAnnualRenewalPrice",
-          "type": "uint256",
-          "internalType": "uint256"
-        }
-      ],
-      "outputs": [],
-      "stateMutability": "nonpayable"
-    },
-    {
-      "type": "function",
       "name": "setApprovalForAll",
       "inputs": [
         {
@@ -2301,8 +2300,20 @@
         },
         {
           "name": "prices",
-          "type": "uint256[]",
-          "internalType": "uint256[]"
+          "type": "tuple[]",
+          "internalType": "struct ISharedNameRegistryV5.PriceTier[]",
+          "components": [
+            {
+              "name": "primaryPrice",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "annualRenewalPrice",
+              "type": "uint256",
+              "internalType": "uint256"
+            }
+          ]
         }
       ],
       "outputs": [],
@@ -2423,32 +2434,26 @@
           "internalType": "bytes32"
         },
         {
-          "name": "labels",
-          "type": "string[]",
-          "internalType": "string[]"
-        },
-        {
-          "name": "prices",
-          "type": "uint256[]",
-          "internalType": "uint256[]"
-        }
-      ],
-      "outputs": [],
-      "stateMutability": "nonpayable"
-    },
-    {
-      "type": "function",
-      "name": "setPrice",
-      "inputs": [
-        {
-          "name": "namespaceId",
-          "type": "bytes32",
-          "internalType": "bytes32"
-        },
-        {
-          "name": "annualPrice",
-          "type": "uint256",
-          "internalType": "uint256"
+          "name": "entries",
+          "type": "tuple[]",
+          "internalType": "struct ISharedNameRegistryV5.LabelPrice[]",
+          "components": [
+            {
+              "name": "label",
+              "type": "string",
+              "internalType": "string"
+            },
+            {
+              "name": "primaryPrice",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "annualRenewalPrice",
+              "type": "uint256",
+              "internalType": "uint256"
+            }
+          ]
         }
       ],
       "outputs": [],
@@ -2820,31 +2825,6 @@
     },
     {
       "type": "event",
-      "name": "AnnualRenewalPriceSet",
-      "inputs": [
-        {
-          "name": "namespaceId",
-          "type": "bytes32",
-          "indexed": true,
-          "internalType": "bytes32"
-        },
-        {
-          "name": "annualRenewalPrice",
-          "type": "uint256",
-          "indexed": false,
-          "internalType": "uint256"
-        },
-        {
-          "name": "policyRevision",
-          "type": "uint64",
-          "indexed": false,
-          "internalType": "uint64"
-        }
-      ],
-      "anonymous": false
-    },
-    {
-      "type": "event",
       "name": "Approval",
       "inputs": [
         {
@@ -3058,9 +3038,21 @@
         },
         {
           "name": "prices",
-          "type": "uint256[]",
+          "type": "tuple[]",
           "indexed": false,
-          "internalType": "uint256[]"
+          "internalType": "struct ISharedNameRegistryV5.PriceTier[]",
+          "components": [
+            {
+              "name": "primaryPrice",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "annualRenewalPrice",
+              "type": "uint256",
+              "internalType": "uint256"
+            }
+          ]
         },
         {
           "name": "policyRevision",
@@ -3566,6 +3558,12 @@
         },
         {
           "name": "price",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        },
+        {
+          "name": "annualRenewalPrice",
           "type": "uint256",
           "indexed": false,
           "internalType": "uint256"
