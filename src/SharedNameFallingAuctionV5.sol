@@ -63,52 +63,64 @@ contract SharedNameFallingAuctionV5 is ReentrancyGuardTransient, ISharedNameFall
         uint256 maxRenewalPrice,
         uint16 maxRoyaltyBps
     ) external override returns (uint256 lotId) {
-        ISharedNameRegistryV5.SaleConfig memory sc = registry.saleConfig(namespaceId);
-        if (sc.operator == address(0) || msg.sender != sc.operator) revert Unauthorized();
-
-        if (NameLabel.visibleLength(bytes(label)) == 0) revert InvalidLabel();
-        bytes32 labelHash = keccak256(bytes(label));
-        if (labelHash == ENTRANCE_LABEL_HASH) revert EntranceLabelForbidden();
+        bytes32 labelHash = _validateLabelAndPreconditions(namespaceId, label, maxRenewalPrice, maxRoyaltyBps);
 
         if (years_ < MIN_PURCHASE_YEARS || years_ > MAX_PURCHASE_YEARS) revert InvalidYears();
         if (floorPrice == 0 || startPrice < floorPrice || startPrice > MAX_SELL_PRICE) revert InvalidPriceRange();
         if (endTime <= startTime || endTime <= block.timestamp) revert InvalidSchedule();
         if (maxRoyaltyBps > BPS_DENOMINATOR) revert InvalidRoyaltyCap();
 
+        lotId = ++nextLotId;
+        Lot storage lot = _lots[lotId];
+        lot.namespaceId = namespaceId;
+        lot.labelHash = labelHash;
+        lot.label = label;
+        lot.years_ = years_;
+        lot.maxRoyaltyBps = maxRoyaltyBps;
+        lot.startTime = startTime;
+        lot.endTime = endTime;
+        lot.status = LotStatus.Active;
+        lot.startPrice = startPrice;
+        lot.floorPrice = floorPrice;
+        lot.maxRenewalPrice = maxRenewalPrice;
+        activeLotId[namespaceId][labelHash] = lotId;
+
+        _emitLotCreated(lotId, lot, msg.sender);
+    }
+
+    function _validateLabelAndPreconditions(
+        bytes32 namespaceId,
+        string calldata label,
+        uint256 maxRenewalPrice,
+        uint16 maxRoyaltyBps
+    ) private view returns (bytes32 labelHash) {
+        ISharedNameRegistryV5.SaleConfig memory sc = registry.saleConfig(namespaceId);
+        if (sc.operator == address(0) || msg.sender != sc.operator) revert Unauthorized();
+
+        if (NameLabel.visibleLength(bytes(label)) == 0) revert InvalidLabel();
+        labelHash = keccak256(bytes(label));
+        if (labelHash == ENTRANCE_LABEL_HASH) revert EntranceLabelForbidden();
+
         uint256 existingId = activeLotId[namespaceId][labelHash];
         if (existingId != 0) revert LotAlreadyActive(existingId);
 
         _verifyLiveConditions(namespaceId, label, sc, maxRenewalPrice, maxRoyaltyBps);
+    }
 
-        lotId = ++nextLotId;
-        _lots[lotId] = Lot({
-            namespaceId: namespaceId,
-            labelHash: labelHash,
-            label: label,
-            years_: years_,
-            maxRoyaltyBps: maxRoyaltyBps,
-            startTime: startTime,
-            endTime: endTime,
-            status: LotStatus.Active,
-            startPrice: startPrice,
-            floorPrice: floorPrice,
-            maxRenewalPrice: maxRenewalPrice
-        });
-        activeLotId[namespaceId][labelHash] = lotId;
-
+    function _emitLotCreated(uint256 lotId, Lot storage lot, address operator) private {
         emit LotCreated(
             lotId,
-            namespaceId,
-            labelHash,
-            label,
-            years_,
-            startPrice,
-            floorPrice,
-            startTime,
-            endTime,
-            maxRenewalPrice,
-            maxRoyaltyBps,
-            msg.sender
+            lot.namespaceId,
+            lot.labelHash,
+            lot.label,
+            lot.years_,
+            lot.startPrice,
+            lot.floorPrice,
+            lot.startTime,
+            lot.endTime,
+            lot.maxRenewalPrice,
+            lot.maxRoyaltyBps,
+            operator
         );
     }
 
@@ -161,12 +173,15 @@ contract SharedNameFallingAuctionV5 is ReentrancyGuardTransient, ISharedNameFall
         if (price == 0) revert InvalidPriceRange();
         if (price > maxPrice) revert PriceAboveMax(price, maxPrice);
 
-        uint256 effectiveMaxRenewal = lot.maxRenewalPrice < maxRenewalPrice ? lot.maxRenewalPrice : maxRenewalPrice;
-        uint16 effectiveMaxRoyalty = lot.maxRoyaltyBps < maxRoyaltyBps ? lot.maxRoyaltyBps : maxRoyaltyBps;
-
-        ISharedNameRegistryV5.SaleConfig memory sc = registry.saleConfig(lot.namespaceId);
-        (uint256 annualRenewalPrice, uint16 liveRoyaltyBps) =
-            _verifyLiveConditions(lot.namespaceId, lot.label, sc, effectiveMaxRenewal, effectiveMaxRoyalty);
+        uint256 annualRenewalPrice;
+        uint16 liveRoyaltyBps;
+        {
+            uint256 effectiveMaxRenewal = lot.maxRenewalPrice < maxRenewalPrice ? lot.maxRenewalPrice : maxRenewalPrice;
+            uint16 effectiveMaxRoyalty = lot.maxRoyaltyBps < maxRoyaltyBps ? lot.maxRoyaltyBps : maxRoyaltyBps;
+            ISharedNameRegistryV5.SaleConfig memory sc = registry.saleConfig(lot.namespaceId);
+            (annualRenewalPrice, liveRoyaltyBps) =
+                _verifyLiveConditions(lot.namespaceId, lot.label, sc, effectiveMaxRenewal, effectiveMaxRoyalty);
+        }
 
         lot.status = LotStatus.Settled;
         if (activeLotId[lot.namespaceId][lot.labelHash] == lotId) {
