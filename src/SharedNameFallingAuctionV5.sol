@@ -77,35 +77,28 @@ contract SharedNameFallingAuctionV5 is ReentrancyGuardTransient, ISharedNameFall
         uint256 maxRenewalPrice,
         uint16 maxRoyaltyBps
     ) external override returns (uint256 lotId) {
-        (bytes32 labelHash, LiveSnapshot memory snap) =
-            _validateLabelAndPreconditions(namespaceId, label, maxRenewalPrice, maxRoyaltyBps);
+        lotId = nextLotId + 1;
+        Lot storage lot = _lots[lotId];
+        _validateAndPin(namespaceId, label, maxRenewalPrice, maxRoyaltyBps, lot);
 
         if (years_ < MIN_PURCHASE_YEARS || years_ > MAX_PURCHASE_YEARS) revert InvalidYears();
         if (floorPrice == 0 || startPrice < floorPrice || startPrice > MAX_SELL_PRICE) revert InvalidPriceRange();
         if (endTime <= startTime || endTime <= block.timestamp) revert InvalidSchedule();
         if (maxRoyaltyBps > BPS_DENOMINATOR) revert InvalidRoyaltyCap();
 
-        lotId = ++nextLotId;
-        Lot storage lot = _lots[lotId];
+        nextLotId = lotId;
         lot.namespaceId = namespaceId;
-        lot.labelHash = labelHash;
         lot.label = label;
         lot.years_ = years_;
         lot.maxRoyaltyBps = maxRoyaltyBps;
         lot.startTime = startTime;
         lot.endTime = endTime;
         lot.status = LotStatus.Active;
-        lot.bindingRevision = snap.bindingRevision;
-        lot.expectedGeneration = snap.nextGeneration;
-        lot.authorizationHash = snap.authorizationHash;
         lot.startPrice = startPrice;
         lot.floorPrice = floorPrice;
         lot.maxRenewalPrice = maxRenewalPrice;
-        lot.lotHash = _computeLotHash(lotId, lot);
 
-        activeLotId[namespaceId][labelHash] = lotId;
-
-        _emitLotCreated(lotId, lot, msg.sender);
+        _finalizeLot(lotId, lot, msg.sender);
     }
 
     function cancelLot(uint256 lotId, bytes32 expectedLotHash) external override {
@@ -199,23 +192,34 @@ contract SharedNameFallingAuctionV5 is ReentrancyGuardTransient, ISharedNameFall
         );
     }
 
-    function _validateLabelAndPreconditions(
+    function _validateAndPin(
         bytes32 namespaceId,
         string calldata label,
         uint256 maxRenewalPrice,
-        uint16 maxRoyaltyBps
-    ) private view returns (bytes32 labelHash, LiveSnapshot memory snap) {
+        uint16 maxRoyaltyBps,
+        Lot storage lot
+    ) private {
         ISharedNameRegistryV5.SaleConfig memory sc = registry.saleConfig(namespaceId);
         if (sc.operator == address(0) || msg.sender != sc.operator) revert Unauthorized();
 
         if (NameLabel.visibleLength(bytes(label)) == 0) revert InvalidLabel();
-        labelHash = keccak256(bytes(label));
+        bytes32 labelHash = keccak256(bytes(label));
         if (labelHash == ENTRANCE_LABEL_HASH) revert EntranceLabelForbidden();
 
         uint256 existingId = activeLotId[namespaceId][labelHash];
         if (existingId != 0) revert LotAlreadyActive(existingId);
 
-        snap = _verifyLiveConditions(namespaceId, label, sc, maxRenewalPrice, maxRoyaltyBps);
+        LiveSnapshot memory snap = _verifyLiveConditions(namespaceId, label, sc, maxRenewalPrice, maxRoyaltyBps);
+        lot.labelHash = labelHash;
+        lot.bindingRevision = snap.bindingRevision;
+        lot.expectedGeneration = snap.nextGeneration;
+        lot.authorizationHash = snap.authorizationHash;
+    }
+
+    function _finalizeLot(uint256 lotId, Lot storage lot, address operator) private {
+        lot.lotHash = _computeLotHash(lotId, lot);
+        activeLotId[lot.namespaceId][lot.labelHash] = lotId;
+        _emitLotCreated(lotId, lot, operator);
     }
 
     function _computeLotHash(uint256 lotId, Lot storage lot) private view returns (bytes32) {
