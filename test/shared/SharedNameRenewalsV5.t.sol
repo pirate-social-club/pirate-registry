@@ -5,6 +5,7 @@ import {SharedNameRegistryV5} from "../../src/SharedNameRegistryV5.sol";
 import {ISharedNameRegistryV5 as IShared} from "../../src/interfaces/ISharedNameRegistryV5.sol";
 import {SharedNameRegistryV5TestBase} from "./SharedNameRegistryV5TestBase.sol";
 import {MockUSDC} from "../mocks/MockUSDC.sol";
+import {MockSuccessorV5} from "../mocks/MockSuccessorV5.sol";
 
 /// @notice Minimal auction seller illustrating how an external seller enforces a
 /// bidder's maximum renewal rate at settlement before calling `sell()`.
@@ -154,8 +155,9 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
             uint256 pBefore = registry.pirateOwed();
             uint256 oBefore = registry.owedBalance(payee);
             uint256 bBefore = token.balanceOf(buyer);
+            uint64 exp7 = registry.expiresAt(tok7);
             vm.prank(buyer);
-            registry.renew(tok7, 2, 100e6, vm.getBlockTimestamp());
+            registry.renew(tok7, 2, exp7, 100e6, vm.getBlockTimestamp());
             assertEq(bBefore - token.balanceOf(buyer), 100e6);
             assertEq(registry.pirateOwed() - pBefore, 15e6);
             assertEq(registry.owedBalance(payee) - oBefore, 85e6);
@@ -171,8 +173,8 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
             assertEq(registry.lockedRenewalPrice(tokVip), 99e6);
             uint256 b2 = token.balanceOf(buyer);
             vm.startPrank(buyer);
-            registry.renew(tok2, 1, 40e6, vm.getBlockTimestamp());
-            registry.renew(tokVip, 1, 99e6, vm.getBlockTimestamp());
+            registry.renew(tok2, 1, registry.expiresAt(tok2), 40e6, vm.getBlockTimestamp());
+            registry.renew(tokVip, 1, registry.expiresAt(tokVip), 99e6, vm.getBlockTimestamp());
             vm.stopPrank();
             assertEq(b2 - token.balanceOf(buyer), 139e6);
         }
@@ -194,15 +196,17 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
             uint256 regBalBefore = token.balanceOf(address(registry));
             uint256 pBeforeZero = registry.pirateOwed();
             uint256 oBeforeZero = registry.owedBalance(payee);
+            uint64 exp3 = registry.expiresAt(tok3);
             vm.prank(penniless);
-            registry.renew(tok3, 5, 0, vm.getBlockTimestamp()); // total 10 years (MAX_REMAINING)
+            registry.renew(tok3, 5, exp3, 0, vm.getBlockTimestamp()); // total 10 years (MAX_REMAINING)
             assertEq(token.balanceOf(address(registry)), regBalBefore);
             assertEq(registry.pirateOwed(), pBeforeZero);
             assertEq(registry.owedBalance(payee), oBeforeZero);
             // TermTooLong still applies on free renewal!
+            uint64 exp3Next = registry.expiresAt(tok3);
             vm.prank(penniless);
             vm.expectRevert(IShared.TermTooLong.selector);
-            registry.renew(tok3, 1, 0, vm.getBlockTimestamp());
+            registry.renew(tok3, 1, exp3Next, 0, vm.getBlockTimestamp());
         }
 
         // Free claims on lengths 8 ($3), 9 ($1), 10+ ($0) and emoji counted in visible chars (8 vs 9 vs 19):
@@ -228,10 +232,12 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
             assertEq(registry.lockedRenewalPrice(freeEmoji19), 0);
 
             // Renew free8 ($3) and free10 ($0 with penniless caller)
+            uint64 expFree8 = registry.expiresAt(free8);
             vm.prank(buyer);
-            registry.renew(free8, 1, 3e6, vm.getBlockTimestamp());
+            registry.renew(free8, 1, expFree8, 3e6, vm.getBlockTimestamp());
+            uint64 expFree10 = registry.expiresAt(free10);
             vm.prank(penniless);
-            registry.renew(free10, 1, 0, vm.getBlockTimestamp());
+            registry.renew(free10, 1, expFree10, 0, vm.getBlockTimestamp());
         }
 
         // One-emoji paid name (xn--qg8h, 8 ASCII bytes, 1 visible char) takes tier 1 (50 first, 200 renewal), NOT tier 8!
@@ -309,8 +315,9 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
         assertEq(uint8(registry.status(id1)), uint8(IShared.Status.Grace));
 
         uint256 bBefore = token.balanceOf(buyer2);
+        uint64 exp1 = registry.expiresAt(id1);
         vm.prank(buyer2);
-        registry.renew(id1, 1, 5e6, vm.getBlockTimestamp());
+        registry.renew(id1, 1, exp1, 5e6, vm.getBlockTimestamp());
         assertEq(bBefore - token.balanceOf(buyer2), 5e6);
         assertEq(registry.owedBalance(payee), oldPayeeOwed);
         assertEq(registry.owedBalance(newPayee), 5e6 - (5e6 * 333) / 10_000);
@@ -613,8 +620,9 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
             assertEq(registry.lockedRenewalPrice(crownId), 88e6);
             assertEq(registry.expiresAt(crownId), vm.getBlockTimestamp() + 5 * 365 days);
             uint256 bBal0 = token.balanceOf(buyer);
+            uint64 expCrown = registry.expiresAt(crownId);
             vm.prank(buyer);
-            registry.renew(crownId, 2, 176e6, vm.getBlockTimestamp());
+            registry.renew(crownId, 2, expCrown, 176e6, vm.getBlockTimestamp());
             assertEq(bBal0 - token.balanceOf(buyer), 176e6);
         }
 
@@ -742,5 +750,236 @@ contract SharedNameRenewalsV5Test is SharedNameRegistryV5TestBase {
             assertEq(p2, 60e6);
             assertEq(r2, 30e6);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 6. expectedExpiry renewal guard: duplicate suppression, orderings,
+    //    grace, zero value, subsequent renewal, export ordering, uint64 max
+    // ------------------------------------------------------------------
+
+    function testRenewExpectedExpiryBlocksDuplicatesAcrossBlocksPayersAllowancesAndZeroCost() public {
+        bytes32 id = _openTld("guard", 1000);
+        vm.startPrank(op);
+        registry.setLengthPrices(id, _oneTier(10e6, 5e6));
+        registry.setPremiumPrices(id, _onePrem("freerenew", 10e6, 0));
+        registry.setSalesEnabled(id, true);
+        vm.stopPrank();
+
+        _fund(buyer, 100e6);
+        _fund(buyer2, 100e6);
+
+        vm.prank(buyer);
+        uint256 paidId = registry.register(id, "alpha", 1, buyer, 10e6, 5e6, 0, vm.getBlockTimestamp());
+        uint64 exp0 = registry.expiresAt(paidId);
+
+        // Same block, same payer, infinite allowance: first succeeds, second reverts ExpiryMismatch.
+        uint256 buyerBal0 = token.balanceOf(buyer);
+        uint256 payeeOwed0 = registry.owedBalance(payee);
+        uint256 pirateOwed0 = registry.pirateOwed();
+
+        vm.prank(buyer);
+        registry.renew(paidId, 1, exp0, 5e6, vm.getBlockTimestamp() + 1 days);
+        uint64 exp1 = exp0 + 365 days;
+        assertEq(registry.expiresAt(paidId), exp1);
+        assertEq(buyerBal0 - token.balanceOf(buyer), 5e6);
+        assertEq(registry.owedBalance(payee) - payeeOwed0, 4_500_000);
+        assertEq(registry.pirateOwed() - pirateOwed0, 500_000);
+
+        vm.prank(buyer);
+        vm.expectRevert(abi.encodeWithSelector(IShared.ExpiryMismatch.selector, exp1, exp0));
+        registry.renew(paidId, 1, exp0, 5e6, vm.getBlockTimestamp() + 1 days);
+
+        // Restored exact allowance and later block: still reverts with zero extra debit/credit.
+        vm.warp(vm.getBlockTimestamp() + 1 hours);
+        vm.roll(vm.getBlockNumber() + 5);
+        vm.prank(buyer);
+        token.approve(address(registry), 5e6);
+        vm.prank(buyer);
+        vm.expectRevert(abi.encodeWithSelector(IShared.ExpiryMismatch.selector, exp1, exp0));
+        registry.renew(paidId, 1, exp0, 5e6, vm.getBlockTimestamp() + 1 days);
+
+        // Different payer with stale expectedExpiry also reverts.
+        uint256 buyer2Bal0 = token.balanceOf(buyer2);
+        vm.prank(buyer2);
+        vm.expectRevert(abi.encodeWithSelector(IShared.ExpiryMismatch.selector, exp1, exp0));
+        registry.renew(paidId, 2, exp0, 10e6, vm.getBlockTimestamp() + 1 days);
+        assertEq(token.balanceOf(buyer2), buyer2Bal0);
+
+        // Single debit and single revenue credit confirmed.
+        assertEq(buyerBal0 - token.balanceOf(buyer), 5e6);
+        assertEq(registry.owedBalance(payee) - payeeOwed0, 4_500_000);
+        assertEq(registry.pirateOwed() - pirateOwed0, 500_000);
+
+        // expectedExpiry == 0 has no special wildcard meaning.
+        vm.prank(buyer);
+        vm.expectRevert(abi.encodeWithSelector(IShared.ExpiryMismatch.selector, exp1, 0));
+        registry.renew(paidId, 1, 0, 5e6, vm.getBlockTimestamp() + 1 days);
+
+        // Genuine subsequent renewal with the updated expectedExpiry succeeds.
+        vm.prank(buyer);
+        registry.renew(paidId, 1, exp1, 5e6, vm.getBlockTimestamp() + 1 days);
+        assertEq(registry.expiresAt(paidId), exp1 + 365 days);
+
+        // Zero-cost renewal submitted twice with same expectedExpiry: first succeeds, second reverts.
+        vm.prank(buyer);
+        token.approve(address(registry), type(uint256).max);
+        vm.prank(buyer);
+        uint256 freeId = registry.register(id, "freerenew", 1, buyer, 10e6, 0, 0, vm.getBlockTimestamp());
+        uint64 freeExp0 = registry.expiresAt(freeId);
+        address penniless = makeAddr("penniless-guard");
+        vm.prank(penniless);
+        registry.renew(freeId, 1, freeExp0, 0, vm.getBlockTimestamp());
+        assertEq(registry.expiresAt(freeId), freeExp0 + 365 days);
+        vm.prank(penniless);
+        vm.expectRevert(abi.encodeWithSelector(IShared.ExpiryMismatch.selector, freeExp0 + 365 days, freeExp0));
+        registry.renew(freeId, 1, freeExp0, 0, vm.getBlockTimestamp());
+    }
+
+    function testRenewExpectedExpiryDifferentYearsInterveningThirdPartyAndGrace() public {
+        bytes32 id = _openTld("orders", 1000);
+        vm.startPrank(op);
+        registry.setLengthPrices(id, _oneTier(10e6, 5e6));
+        registry.setSalesEnabled(id, true);
+        vm.stopPrank();
+
+        _fund(buyer, 200e6);
+        _fund(buyer2, 200e6);
+
+        // Different years from the same expectedExpiry: whichever executes first succeeds, the other reverts.
+        vm.startPrank(buyer);
+        uint256 idA = registry.register(id, "ordera", 1, buyer, 10e6, 5e6, 0, vm.getBlockTimestamp());
+        uint256 idB = registry.register(id, "orderb", 1, buyer, 10e6, 5e6, 0, vm.getBlockTimestamp());
+        vm.stopPrank();
+
+        uint64 expA0 = registry.expiresAt(idA);
+        vm.prank(buyer);
+        registry.renew(idA, 1, expA0, 5e6, vm.getBlockTimestamp());
+        vm.prank(buyer);
+        vm.expectRevert(abi.encodeWithSelector(IShared.ExpiryMismatch.selector, expA0 + 365 days, expA0));
+        registry.renew(idA, 3, expA0, 15e6, vm.getBlockTimestamp());
+
+        uint64 expB0 = registry.expiresAt(idB);
+        vm.prank(buyer);
+        registry.renew(idB, 3, expB0, 15e6, vm.getBlockTimestamp());
+        vm.prank(buyer);
+        vm.expectRevert(abi.encodeWithSelector(IShared.ExpiryMismatch.selector, expB0 + 3 * 365 days, expB0));
+        registry.renew(idB, 1, expB0, 5e6, vm.getBlockTimestamp());
+
+        // Intervening third-party renewal invalidates original caller's stale expectedExpiry.
+        vm.prank(buyer);
+        uint256 idC = registry.register(id, "thirdparty", 1, buyer, 10e6, 5e6, 0, vm.getBlockTimestamp());
+        uint64 expC0 = registry.expiresAt(idC);
+        vm.prank(buyer2);
+        registry.renew(idC, 1, expC0, 5e6, vm.getBlockTimestamp());
+        assertEq(registry.expiresAt(idC), expC0 + 365 days);
+
+        uint256 buyerBalBefore = token.balanceOf(buyer);
+        vm.prank(buyer);
+        vm.expectRevert(abi.encodeWithSelector(IShared.ExpiryMismatch.selector, expC0 + 365 days, expC0));
+        registry.renew(idC, 1, expC0, 5e6, vm.getBlockTimestamp());
+        assertEq(token.balanceOf(buyer), buyerBalBefore);
+
+        // Renewal in Grace: succeeds once with matching expectedExpiry, second attempt reverts.
+        vm.prank(buyer);
+        uint256 idG = registry.register(id, "gracename", 1, buyer, 10e6, 5e6, 0, vm.getBlockTimestamp());
+        uint64 expG0 = registry.expiresAt(idG);
+        vm.warp(uint256(expG0) + 10 days);
+        assertEq(uint8(registry.status(idG)), uint8(IShared.Status.Grace));
+
+        vm.prank(buyer);
+        registry.renew(idG, 1, expG0, 5e6, vm.getBlockTimestamp());
+        assertEq(uint8(registry.status(idG)), uint8(IShared.Status.Active));
+        assertEq(registry.expiresAt(idG), expG0 + 365 days);
+
+        vm.prank(buyer);
+        vm.expectRevert(abi.encodeWithSelector(IShared.ExpiryMismatch.selector, expG0 + 365 days, expG0));
+        registry.renew(idG, 1, expG0, 5e6, vm.getBlockTimestamp());
+    }
+
+    function testRenewAndExportInEitherOrder() public {
+        bytes32 id = _openTld("expord", 1000);
+        vm.startPrank(op);
+        registry.setLengthPrices(id, _oneTier(10e6, 5e6));
+        registry.setSalesEnabled(id, true);
+        vm.stopPrank();
+
+        _fund(buyer, 100e6);
+        vm.startPrank(buyer);
+        uint256 idRenewFirst = registry.register(id, "renewfirst", 1, buyer, 10e6, 5e6, 0, vm.getBlockTimestamp());
+        uint256 idExportFirst = registry.register(id, "exportfirst", 1, buyer, 10e6, 5e6, 0, vm.getBlockTimestamp());
+        vm.stopPrank();
+
+        MockSuccessorV5 succ = new MockSuccessorV5(address(registry));
+        vm.prank(tldController);
+        registry.proposeSuccessor(id, address(succ));
+        vm.warp(vm.getBlockTimestamp() + 7 days);
+        _refreshTld(id, keccak256("expord-refresh"));
+        vm.prank(tldController);
+        registry.activateSuccessor(id);
+
+        // Order 1: renew then export preserves the extended expiry on the successor.
+        uint64 expBefore = registry.expiresAt(idRenewFirst);
+        vm.prank(buyer);
+        registry.renew(idRenewFirst, 2, expBefore, 10e6, vm.getBlockTimestamp());
+        uint64 extendedExpiry = expBefore + 2 * 365 days;
+        assertEq(registry.expiresAt(idRenewFirst), extendedExpiry);
+
+        vm.prank(buyer);
+        registry.exportToken(idRenewFirst);
+        MockSuccessorV5.ExportedToken memory ex = succ.exportedToken(idRenewFirst);
+        assertTrue(ex.exists);
+        assertEq(ex.expiry, extendedExpiry);
+
+        // Order 2: export then renew reverts NotRenewable(Exported).
+        uint64 expExportFirst = registry.expiresAt(idExportFirst);
+        vm.prank(buyer);
+        registry.exportToken(idExportFirst);
+
+        vm.prank(buyer);
+        vm.expectRevert(abi.encodeWithSelector(IShared.NotRenewable.selector, IShared.Status.Exported));
+        registry.renew(idExportFirst, 1, expExportFirst, 5e6, vm.getBlockTimestamp());
+    }
+
+    function testRenewRejectsUnrepresentableUint64Expiry() public {
+        bytes32 id = _openTld("u64max", 1000);
+        vm.startPrank(op);
+        registry.setLengthPrices(id, _oneTier(10e6, 5e6));
+        registry.setSalesEnabled(id, true);
+        vm.stopPrank();
+
+        _fund(buyer, 100e6);
+
+        // Exact uint64 boundary: register at type(uint64).max - 2 years, renew 1 year to hit type(uint64).max,
+        // then another 1-year renewal would exceed uint64 while still inside block.timestamp + MAX_REMAINING.
+        uint64 exactStart = type(uint64).max - uint64(2 * 365 days);
+        vm.warp(exactStart);
+        _refresh(id, exactStart + 30 days);
+
+        vm.prank(buyer);
+        uint256 exactId = registry.register(id, "exactmax", 1, buyer, 10e6, 5e6, 0, vm.getBlockTimestamp());
+        uint64 expExact = registry.expiresAt(exactId);
+        assertEq(expExact, type(uint64).max - uint64(365 days));
+
+        vm.prank(buyer);
+        registry.renew(exactId, 1, expExact, 5e6, vm.getBlockTimestamp());
+        assertEq(registry.expiresAt(exactId), type(uint64).max);
+
+        vm.prank(buyer);
+        vm.expectRevert(IShared.TermTooLong.selector);
+        registry.renew(exactId, 1, type(uint64).max, 5e6, vm.getBlockTimestamp());
+
+        // Partial overflow past uint64.max (within MAX_REMAINING) also reverts TermTooLong.
+        uint64 nearStart = type(uint64).max - uint64(365 days) - uint64(10 days);
+        vm.warp(nearStart);
+        _refresh(id, nearStart + 30 days);
+
+        vm.prank(buyer);
+        uint256 nearId = registry.register(id, "nearmax", 1, buyer, 10e6, 5e6, 0, vm.getBlockTimestamp());
+        uint64 nearExp = registry.expiresAt(nearId);
+        assertEq(nearExp, type(uint64).max - uint64(10 days));
+
+        vm.prank(buyer);
+        vm.expectRevert(IShared.TermTooLong.selector);
+        registry.renew(nearId, 1, nearExp, 5e6, vm.getBlockTimestamp());
     }
 }

@@ -38,6 +38,8 @@
    - Length tiers (`PriceTier { primaryPrice, annualRenewalPrice }`, up to `MAX_LENGTH_TIERS = 10`) and per-label overrides (`LabelPrice { label, primaryPrice, annualRenewalPrice }`) store and set first-year and annual renewal prices as pairs; existing tokens stay locked to the renewal rate recorded at issuance until released.
    - `configurePolicy` permits `totalClaimLimit == 0` when `totalClaims == 0` for paid-only TLDs.
    - Claim receipts are keyed per namespace (`_receipts[namespaceId][communityId][requestId]`, getter `claimReceipt(namespaceId, communityId, requestId)`), isolating identical `(communityId, requestId)` pairs across independent TLDs while preserving same-TLD replay protection.
+10. Expiry-guarded renewals (`renew(tokenId, years_, expectedExpiry, maxCost, deadline)`):
+    - Callers pass the exact `uint64 expectedExpiry` they reviewed. `renew` reverts with `ExpiryMismatch(current, expected)` before any state write, revenue credit, or token transfer whenever `t.expiry != expectedExpiry` (`0` has no wildcard meaning), and rejects any resulting expiry above `type(uint64).max` with `TermTooLong()`. Because each successful renewal advances `t.expiry` by at least one year, at most one renewal from a given `expectedExpiry` can succeed regardless of order, payer, term, allowance, or chain rollback.
 
 ## Measured Local EVM Gas Table (solc 0.8.30, optimizer 200 runs, steady state)
 
@@ -53,5 +55,5 @@ MegaETH prices storage writes differently from local EVM; re-measure `claimFreeN
 
 ## Bytecode Size (MegaETH Ceilings)
 
-- Runtime bytecode: `60,313` bytes (MegaETH ceiling `524,288` bytes, headroom `463,975` bytes).
-- Complete initcode (creation `62,485` + 5-arg 3-checker constructor args `288`): `62,773` bytes (MegaETH ceiling `548,864` bytes, headroom `486,091` bytes).
+- Runtime bytecode: `60,435` bytes (MegaETH ceiling `524,288` bytes, headroom `463,853` bytes).
+- Complete initcode (creation `62,607` + 5-arg 3-checker constructor args `288`): `62,895` bytes (MegaETH ceiling `548,864` bytes, headroom `485,969` bytes).

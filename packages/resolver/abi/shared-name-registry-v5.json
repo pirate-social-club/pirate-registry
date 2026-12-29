@@ -1,14 +1,14 @@
 {
   "schema": "pirate.shared-registry-v5-abi/1",
   "protocolVersion": 5,
-  "sourceSha256": "21c2ba924833c9c38d64efb27effa810daed570cf6ce549f712f318a0cd2b665",
-  "abiSha256": "331c664763dbb64d1fac79facf167151c283de9c8ab80997528a027d97e31308",
-  "initCodeSha256": "d22b94e8c7f2b8c21415c228edc68512f99586cc5c4bc836132146c300631083",
-  "runtimeTemplateSha256": "c55c9e6b4a9a40c4bbbd06113f53ab08a2c226c16fca0d89d56e607d94ed430f",
-  "initCodeBytes": 62485,
+  "sourceSha256": "5a4b4074589b12a5632018c8face56a98d56f34f40df57485ef2d8257e197790",
+  "abiSha256": "45f812f2ebd9e2c1071fe56ce4cf41560c9e8521567829d0adff8a2656b7ed9f",
+  "initCodeSha256": "462b9b48a3bb22f4ada07e6f90e16d172d84abfe4505f8b3dfb1b8d684b59381",
+  "runtimeTemplateSha256": "7ad808ad8a336b5f11a5d1f67a0c4b99efe7684a74a1fd8af93e23600867a0a2",
+  "initCodeBytes": 62607,
   "constructorArgsBytes": 288,
-  "completeInitCodeBytes": 62773,
-  "runtimeBytes": 60313,
+  "completeInitCodeBytes": 62895,
+  "runtimeBytes": 60435,
   "immutables": {
     "paymentTokenOffsets": [
       2866,
@@ -16,29 +16,29 @@
       11421,
       13042,
       13947,
-      17921,
-      25218,
-      32880,
-      33159
+      16059,
+      18653,
+      32984,
+      33263
     ],
-    "domainSeparatorOffset": 45144,
-    "chainIdOffset": 45102,
-    "verifyingContractOffset": 45060,
-    "hashedNameOffset": 45225,
-    "hashedVersionOffset": 45265
+    "domainSeparatorOffset": 45248,
+    "chainIdOffset": 45206,
+    "verifyingContractOffset": 45164,
+    "hashedNameOffset": 45329,
+    "hashedVersionOffset": 45369
   },
   "sizes": {
-    "runtimeBytes": 60313,
+    "runtimeBytes": 60435,
     "megaEthMaxRuntimeBytes": 524288,
-    "runtimeMarginBytes": 463975,
-    "creationCodeBytes": 62485,
+    "runtimeMarginBytes": 463853,
+    "creationCodeBytes": 62607,
     "constructorArgsBytes": 288,
-    "completeInitCodeBytes": 62773,
+    "completeInitCodeBytes": 62895,
     "megaEthMaxInitCodeBytes": 548864,
-    "initCodeMarginBytes": 486091,
+    "initCodeMarginBytes": 485969,
     "ethereumEip170Bytes": 24576,
     "exceedsEthereumEip170": true,
-    "deltaVsEthereumEip170Bytes": 35737
+    "deltaVsEthereumEip170Bytes": 35859
   },
   "abi": [
     {
@@ -2561,6 +2561,11 @@
           "name": "years_",
           "type": "uint8",
           "internalType": "uint8"
+        },
+        {
+          "name": "expectedExpiry",
+          "type": "uint64",
+          "internalType": "uint64"
         },
         {
           "name": "maxCost",
@@ -5187,6 +5192,22 @@
           "name": "tokenId",
           "type": "uint256",
           "internalType": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "ExpiryMismatch",
+      "inputs": [
+        {
+          "name": "current",
+          "type": "uint64",
+          "internalType": "uint64"
+        },
+        {
+          "name": "expected",
+          "type": "uint64",
+          "internalType": "uint64"
         }
       ]
     },

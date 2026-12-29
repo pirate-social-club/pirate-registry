@@ -979,7 +979,7 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
         // Renew works.
         uint64 expBefore = registry.expiresAt(tok);
         vm.prank(holder);
-        registry.renew(tok, 1, RENEWAL_PRICE, vm.getBlockTimestamp());
+        registry.renew(tok, 1, expBefore, RENEWAL_PRICE, vm.getBlockTimestamp());
         assertEq(registry.expiresAt(tok), expBefore + 365 days);
 
         // Set record manager & record work.
@@ -1178,9 +1178,10 @@ contract SharedNameOpenTldsV5Test is SharedNameRegistryV5TestBase {
         assertEq(rRecv, address(0));
         assertEq(rAmt, 0);
 
+        uint64 expActive = registry.expiresAt(tokActive);
         vm.prank(holder);
         vm.expectRevert(abi.encodeWithSelector(IShared.NotRenewable.selector, IShared.Status.Exported));
-        registry.renew(tokActive, 1, RENEWAL_PRICE, vm.getBlockTimestamp());
+        registry.renew(tokActive, 1, expActive, RENEWAL_PRICE, vm.getBlockTimestamp());
 
         vm.prank(holder);
         vm.expectRevert(abi.encodeWithSelector(IShared.NotExportable.selector, IShared.Status.Exported));

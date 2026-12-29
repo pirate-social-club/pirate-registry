@@ -380,9 +380,9 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
         assertEq(registry.record(id, bytes32(uint256(1))), hex"1234");
         vm.prank(holder);
         registry.transferFrom(holder, stranger, id);
-        uint256 priorExpiry = registry.expiresAt(id);
+        uint64 priorExpiry = registry.expiresAt(id);
         vm.prank(holder);
-        registry.renew(id, 1, RENEWAL_PRICE, vm.getBlockTimestamp());
+        registry.renew(id, 1, priorExpiry, RENEWAL_PRICE, vm.getBlockTimestamp());
         assertEq(registry.ownerOf(id), stranger);
         assertEq(registry.record(id, bytes32(uint256(1))), "");
         assertEq(registry.recordVersion(id), 1);
@@ -812,10 +812,11 @@ contract SharedNameScopeValidityV5Test is SharedNameRegistryV5TestBase {
         uint256 id = _issue("member001");
         vm.prank(tldController);
         registry.revokeScope(ns, COMMUNITY, 1);
-        vm.warp(registry.expiresAt(id) + 1);
+        uint64 priorExpiry = registry.expiresAt(id);
+        vm.warp(priorExpiry + 1);
         assertEq(uint256(registry.status(id)), uint256(IShared.Status.Grace));
         vm.prank(stranger);
-        registry.renew(id, 1, 0, vm.getBlockTimestamp());
+        registry.renew(id, 1, priorExpiry, 0, vm.getBlockTimestamp());
         assertEq(uint256(registry.status(id)), uint256(IShared.Status.Active));
         assertEq(registry.ownerOf(id), holder);
     }

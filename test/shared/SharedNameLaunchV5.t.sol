@@ -367,8 +367,9 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         vm.prank(communityOperator);
         registry.setSalesEnabled(nsA, false);
         vm.warp(registry.authority(nsA).validUntil + 1);
+        uint64 expA = registry.expiresAt(idA);
         vm.prank(buyer);
-        registry.renew(idA, 1, RENEWAL_PRICE, vm.getBlockTimestamp());
+        registry.renew(idA, 1, expA, RENEWAL_PRICE, vm.getBlockTimestamp());
         assertEq(registry.owedBalance(replacementPayee), 90_000);
         assertEq(registry.owedBalance(communityPayee), 90e6);
         assertEq(registry.pirateOwed(), 20e6 + 10_000);
@@ -450,8 +451,9 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         registry.setSalesEnabled(communityNs, true);
 
         // Future renewal goes to newOwnerPayee at locked RENEWAL_PRICE without disturbing communityPayee's 90e6.
+        uint64 expId = registry.expiresAt(id);
         vm.prank(buyer);
-        registry.renew(id, 1, RENEWAL_PRICE, vm.getBlockTimestamp());
+        registry.renew(id, 1, expId, RENEWAL_PRICE, vm.getBlockTimestamp());
         assertEq(registry.owedBalance(newOwnerPayee), 90_000);
         assertEq(registry.owedBalance(communityPayee), 90e6);
     }
@@ -731,9 +733,10 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         vm.expectRevert(abi.encodeWithSelector(IShared.NotActive.selector, id));
         registry.transferFrom(holder, stranger, id);
 
+        uint64 releasedExp = registry.expiresAt(id);
         vm.prank(holder);
         vm.expectRevert(abi.encodeWithSelector(IShared.NotRenewable.selector, IShared.Status.Released));
-        registry.renew(id, 1, RENEWAL_PRICE, vm.getBlockTimestamp());
+        registry.renew(id, 1, releasedExp, RENEWAL_PRICE, vm.getBlockTimestamp());
     }
 
     // ------------------------------------------------------------------
@@ -865,8 +868,9 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
 
         _fundBuyer(memberA, 1e6);
         uint256 beforeBal = token.balanceOf(memberA);
+        uint64 expBefore = registry.expiresAt(id);
         vm.prank(memberA);
-        registry.renew(id, 1, RENEWAL_PRICE, vm.getBlockTimestamp());
+        registry.renew(id, 1, expBefore, RENEWAL_PRICE, vm.getBlockTimestamp());
         assertEq(beforeBal - token.balanceOf(memberA), RENEWAL_PRICE);
     }
 
@@ -887,9 +891,10 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         // renewal rate to 0.25e6 and prices "memberone" at 5e6 for reclaim under current policy.
         vm.warp(uint256(registry.expiresAt(gen1)) + 30 days);
         assertEq(uint8(registry.status(gen1)), uint8(IShared.Status.Released));
+        uint64 gen1Exp = registry.expiresAt(gen1);
         vm.prank(memberA);
         vm.expectRevert(abi.encodeWithSelector(IShared.NotRenewable.selector, IShared.Status.Released));
-        registry.renew(gen1, 1, RENEWAL_PRICE, vm.getBlockTimestamp());
+        registry.renew(gen1, 1, gen1Exp, RENEWAL_PRICE, vm.getBlockTimestamp());
 
         _refresh(pirateNs, uint64(vm.getBlockTimestamp() + 14 days));
         vm.startPrank(tldController);
@@ -921,10 +926,11 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
 
         // Renew emits ERC-4906 MetadataUpdate(maxId) and updates tokenURI expiry.
         _fundBuyer(memberA, 1e6);
+        uint64 maxExp = registry.expiresAt(maxId);
         vm.expectEmit(false, false, false, true, address(registry));
         emit IERC4906.MetadataUpdate(maxId);
         vm.prank(memberA);
-        registry.renew(maxId, 1, RENEWAL_PRICE, vm.getBlockTimestamp());
+        registry.renew(maxId, 1, maxExp, RENEWAL_PRICE, vm.getBlockTimestamp());
 
         string memory afterUri = registry.tokenURI(maxId);
         assertEq(_prefix(afterUri, 29), "data:application/json;base64,");
@@ -934,10 +940,11 @@ contract SharedNameLaunchV5Test is SharedNameRegistryV5TestBase {
         vm.prank(tldController);
         registry.setLengthPrices(maxNs, _oneTier(NFS, 0));
         uint256 freeRenewalId = _submit(_claimFor(maxNs, COMMUNITY, "ordinary8", memberB));
+        uint64 freeExp = registry.expiresAt(freeRenewalId);
         vm.expectEmit(false, false, false, true, address(registry));
         emit IERC4906.MetadataUpdate(freeRenewalId);
         vm.prank(memberB);
-        registry.renew(freeRenewalId, 1, 0, vm.getBlockTimestamp());
+        registry.renew(freeRenewalId, 1, freeExp, 0, vm.getBlockTimestamp());
     }
 
     function _prefix(string memory value, uint256 len) private pure returns (string memory) {

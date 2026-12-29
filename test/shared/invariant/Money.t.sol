@@ -418,9 +418,27 @@ contract MoneyTest is Test {
         Name storage n = held_[k()];
         cost = n.annual * y;
         uint256 most = r(8) == 0 && cost > 0 ? cost - 1 : cost;
+        uint64 expectedExpiry = uint64(n.expiry);
+        if (r(4) == 0) {
+            uint256 staleKind = r(3);
+            if (staleKind == 0) {
+                expectedExpiry = 0;
+            } else if (staleKind == 1 && n.expiry >= 365 days) {
+                expectedExpiry = uint64(n.expiry - 365 days);
+            } else {
+                expectedExpiry = uint64(n.expiry + 365 days);
+            }
+        }
+        bool stale = n.generation != 0 && expectedExpiry != n.expiry;
         bool want = n.generation != 0 && !n.exported && y >= 1 && y <= 5 && block.timestamp < n.expiry + 30 days
-            && n.expiry + y * 365 days <= block.timestamp + 3650 days && most >= cost && cash[by] >= cost;
-        go("renew", by, abi.encodeCall(Reg.renew, (n.token, uint8(y), most, block.timestamp)), want);
+            && expectedExpiry == n.expiry && n.expiry + y * 365 days <= block.timestamp + 3650 days
+            && n.expiry + y * 365 days <= type(uint64).max && most >= cost && cash[by] >= cost;
+        go(
+            stale ? "renew, stale" : "renew",
+            by,
+            abi.encodeCall(Reg.renew, (n.token, uint8(y), expectedExpiry, most, block.timestamp)),
+            want
+        );
         if (ok) {
             paid();
             n.expiry += y * 365 days;
@@ -832,6 +850,9 @@ contract MoneyTest is Test {
         if (n >= 1000) {
             assertGt(yes["gift"], 0, "fixed run must exercise successful gifts");
             assertGt(yes["exportToken"], 0, "fixed run must exercise successful exports");
+            assertGt(yes["renew"], 0, "fixed run must exercise successful renewals");
+            assertEq(yes["renew, stale"], 0, "stale expectedExpiry renewals must never succeed");
+            assertGt(no["renew, stale"], 0, "fixed run must exercise stale expectedExpiry renewal reverts");
             assertGt(highSellSuccesses, 0, "fixed run must exercise sales above uint128.max");
             assertGt(yes["setNamespaceIssuance, off"], 0, "fixed run must exercise switching issuance off");
             assertGt(yes["setNamespaceIssuance, on"], 0, "fixed run must exercise switching issuance on");

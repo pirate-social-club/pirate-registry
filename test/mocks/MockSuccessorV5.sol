@@ -111,11 +111,17 @@ contract ReentrantSuccessorV5 is ISharedNameSuccessor {
         revertData = "";
     }
 
-    function onExported(uint256 tokenId, address, bytes32, string calldata, uint64, uint64, uint256, uint16, uint64)
-        external
-        override
-        returns (bytes4)
-    {
+    function onExported(
+        uint256 tokenId,
+        address,
+        bytes32,
+        string calldata,
+        uint64,
+        uint64 expiry,
+        uint256,
+        uint16,
+        uint64
+    ) external override returns (bytes4) {
         if (!attempted && mode != 0) {
             attempted = true;
             if (mode == 1) {
@@ -124,7 +130,7 @@ contract ReentrantSuccessorV5 is ISharedNameSuccessor {
                     revertData = err;
                 }
             } else if (mode == 2) {
-                try target.renew(tokenId, 1, type(uint256).max, block.timestamp) {}
+                try target.renew(tokenId, 1, expiry, type(uint256).max, block.timestamp) {}
                 catch (bytes memory err) {
                     revertData = err;
                 }
