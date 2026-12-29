@@ -22,6 +22,10 @@ interface ISharedNameFallingAuctionV5 {
         uint64 startTime;
         uint64 endTime;
         LotStatus status;
+        uint64 bindingRevision;
+        uint64 expectedGeneration;
+        bytes32 authorizationHash;
+        bytes32 lotHash;
         uint256 startPrice;
         uint256 floorPrice;
         uint256 maxRenewalPrice;
@@ -31,6 +35,7 @@ interface ISharedNameFallingAuctionV5 {
         uint256 indexed lotId,
         bytes32 indexed namespaceId,
         bytes32 indexed labelHash,
+        bytes32 lotHash,
         string label,
         uint8 years_,
         uint256 startPrice,
@@ -69,6 +74,9 @@ interface ISharedNameFallingAuctionV5 {
     error LotAlreadyActive(uint256 existingLotId);
     error LotNotFound();
     error LotNotActive();
+    error LotMismatch(bytes32 actualLotHash, bytes32 expectedLotHash);
+    error BindingChanged(uint64 currentBindingRevision, bytes32 currentAuthorizationHash);
+    error GenerationChanged(uint64 currentNextGeneration, uint64 expectedGeneration);
     error AuctionNotStarted(uint64 startTime);
     error AuctionEnded(uint64 endTime);
     error AuctionNotEnded(uint64 endTime);
@@ -90,6 +98,7 @@ interface ISharedNameFallingAuctionV5 {
     function nextLotId() external view returns (uint256);
     function activeLotId(bytes32 namespaceId, bytes32 labelHash) external view returns (uint256);
     function getLot(uint256 lotId) external view returns (Lot memory);
+    function lotHash(uint256 lotId) external view returns (bytes32);
     function currentPrice(uint256 lotId) external view returns (uint256);
 
     function createLot(
@@ -104,11 +113,12 @@ interface ISharedNameFallingAuctionV5 {
         uint16 maxRoyaltyBps
     ) external returns (uint256 lotId);
 
-    function cancelLot(uint256 lotId) external;
+    function cancelLot(uint256 lotId, bytes32 expectedLotHash) external;
     function expireLot(uint256 lotId) external;
 
     function buy(
         uint256 lotId,
+        bytes32 expectedLotHash,
         address recipient,
         uint256 maxPrice,
         uint256 maxRenewalPrice,

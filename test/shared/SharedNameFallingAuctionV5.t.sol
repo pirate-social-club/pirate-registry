@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {SharedNameFallingAuctionV5} from "../../src/SharedNameFallingAuctionV5.sol";
 import {ISharedNameFallingAuctionV5 as IAuction} from "../../src/interfaces/ISharedNameFallingAuctionV5.sol";
 import {ISharedNameRegistryV5 as IShared} from "../../src/interfaces/ISharedNameRegistryV5.sol";
@@ -14,12 +16,126 @@ contract ZeroTokenRegistryStub {
     }
 }
 
+contract ReenteringAuctionReceiver is IERC721Receiver {
+    SharedNameFallingAuctionV5 public immutable auction;
+    IShared public immutable registry;
+    bytes32 public immutable tldId;
+    address public immutable payee;
+
+    uint256 public settlingLotId;
+    bytes32 public settlingLotHash;
+    string public settlingLabel;
+    uint256 public secondLotId;
+    bytes32 public secondLotHash;
+    uint64 public scheduleStart;
+    uint64 public scheduleEnd;
+
+    bool public callbackRan;
+    bytes public buyErr;
+    bytes public cancelErr;
+    bytes public expireErr;
+    bytes public createErr;
+    bytes public regRegisterErr;
+    bytes public regSellErr;
+    bytes public regGiftErr;
+    bytes public regRenewErr;
+    bytes public regWithdrawErr;
+
+    constructor(SharedNameFallingAuctionV5 auction_, IShared registry_, bytes32 tldId_, address payee_) {
+        auction = auction_;
+        registry = registry_;
+        tldId = tldId_;
+        payee = payee_;
+    }
+
+    function configure(
+        uint256 settlingLotId_,
+        bytes32 settlingLotHash_,
+        string calldata settlingLabel_,
+        uint256 secondLotId_,
+        bytes32 secondLotHash_,
+        uint64 scheduleStart_,
+        uint64 scheduleEnd_
+    ) external {
+        settlingLotId = settlingLotId_;
+        settlingLotHash = settlingLotHash_;
+        settlingLabel = settlingLabel_;
+        secondLotId = secondLotId_;
+        secondLotHash = secondLotHash_;
+        scheduleStart = scheduleStart_;
+        scheduleEnd = scheduleEnd_;
+        callbackRan = false;
+    }
+
+    function onERC721Received(address, address, uint256 tokenId, bytes calldata) external override returns (bytes4) {
+        callbackRan = true;
+
+        try auction.buy(secondLotId, secondLotHash, address(this), 1_000e6, 10e6, 250, scheduleEnd) {
+            revert("reentrant buy succeeded");
+        } catch (bytes memory err) {
+            buyErr = err;
+        }
+
+        try auction.cancelLot(settlingLotId, settlingLotHash) {
+            revert("reentrant cancelLot succeeded");
+        } catch (bytes memory err) {
+            cancelErr = err;
+        }
+
+        try auction.expireLot(settlingLotId) {
+            revert("reentrant expireLot succeeded");
+        } catch (bytes memory err) {
+            expireErr = err;
+        }
+
+        try auction.createLot(tldId, settlingLabel, 1, 500e6, 100e6, scheduleStart, scheduleEnd, 10e6, 250) {
+            revert("reentrant createLot succeeded");
+        } catch (bytes memory err) {
+            createErr = err;
+        }
+
+        try registry.register(tldId, "other", 1, address(this), 1_000e6, 10e6, 250, scheduleEnd) {
+            revert("reentrant register succeeded");
+        } catch (bytes memory err) {
+            regRegisterErr = err;
+        }
+
+        try registry.sell(tldId, "other", 1, address(this), 100e6) {
+            revert("reentrant sell succeeded");
+        } catch (bytes memory err) {
+            regSellErr = err;
+        }
+
+        try registry.gift(tldId, "other", address(this)) {
+            revert("reentrant gift succeeded");
+        } catch (bytes memory err) {
+            regGiftErr = err;
+        }
+
+        uint64 exp = registry.expiresAt(tokenId);
+        try registry.renew(tokenId, 1, exp, 10e6, scheduleEnd) {
+            revert("reentrant renew succeeded");
+        } catch (bytes memory err) {
+            regRenewErr = err;
+        }
+
+        try registry.withdraw(payee) {
+            revert("reentrant withdraw succeeded");
+        } catch (bytes memory err) {
+            regWithdrawErr = err;
+        }
+
+        return IERC721Receiver.onERC721Received.selector;
+    }
+}
+
 contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
     uint256 internal constant NFS = type(uint256).max;
     string internal constant ONE_EMOJI = "xn--qg8h";
 
     address internal op = makeAddr("auction-op");
     address internal newOp = makeAddr("auction-op-2");
+    address internal newController = makeAddr("auction-controller-2");
     address internal payee = makeAddr("auction-payee");
     address internal buyer = makeAddr("auction-buyer");
     address internal recipient = makeAddr("auction-recipient");
@@ -73,23 +189,31 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         out[0] = IShared.LabelPrice(l, p, r);
     }
 
-    function _lockLabel(string memory label, uint256 renewal) internal {
-        vm.startPrank(op);
+    function _lockLabelAs(address operator_, string memory label, uint256 renewal) internal {
+        vm.startPrank(operator_);
         registry.setPremiumPrices(tldId, _onePrem(label, NFS, renewal));
         registry.setReservations(tldId, _oneStr(label), _oneAddr(address(auction)));
         vm.stopPrank();
     }
 
-    function _createDefaultLot(string memory label) internal returns (uint256 lotId, uint64 start, uint64 end) {
+    function _lockLabel(string memory label, uint256 renewal) internal {
+        _lockLabelAs(op, label, renewal);
+    }
+
+    function _createDefaultLot(string memory label)
+        internal
+        returns (uint256 lotId, bytes32 h, uint64 start, uint64 end)
+    {
         _lockLabel(label, 10e6);
         start = uint64(vm.getBlockTimestamp() + 100);
         end = start + 1_000;
         vm.prank(op);
         lotId = auction.createLot(tldId, label, 2, 1_000e6, 200e6, start, end, 10e6, 250);
+        h = auction.lotHash(lotId);
     }
 
     // ------------------------------------------------------------------
-    // 1. Constructor & basic configuration
+    // 1. Constructor & lotHash computation
     // ------------------------------------------------------------------
 
     function testConstructorValidation() public {
@@ -107,12 +231,43 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         assertEq(address(auction.paymentToken()), address(token));
     }
 
+    function testLotHashMatchesSpecificationAndRevertsWhenUnknown() public {
+        vm.expectRevert(IAuction.LotNotFound.selector);
+        auction.lotHash(999);
+
+        (uint256 lotId, bytes32 h, uint64 start, uint64 end) = _createDefaultLot("hashed");
+        IShared.Authority memory auth = registry.authority(tldId);
+
+        bytes32 expected = keccak256(
+            bytes.concat(
+                abi.encode(
+                    address(auction),
+                    block.chainid,
+                    lotId,
+                    tldId,
+                    keccak256(bytes("hashed")),
+                    uint8(2),
+                    uint256(1_000e6),
+                    uint256(200e6)
+                ),
+                abi.encode(
+                    start, end, uint256(10e6), uint16(250), auth.bindingRevision, auth.authorizationHash, uint64(1)
+                )
+            )
+        );
+        assertEq(h, expected);
+        assertEq(auction.getLot(lotId).lotHash, expected);
+        assertEq(auction.getLot(lotId).bindingRevision, auth.bindingRevision);
+        assertEq(auction.getLot(lotId).authorizationHash, auth.authorizationHash);
+        assertEq(auction.getLot(lotId).expectedGeneration, 1);
+    }
+
     // ------------------------------------------------------------------
     // 2. Full falling-price lifecycle & fuzz monotonicity
     // ------------------------------------------------------------------
 
     function testFallingPriceLifecycleStartMidpointEndAndBounds() public {
-        (uint256 lotId, uint64 start, uint64 end) = _createDefaultLot("crown");
+        (uint256 lotId,, uint64 start, uint64 end) = _createDefaultLot("crown");
 
         // Before startTime -> AuctionNotStarted
         vm.expectRevert(abi.encodeWithSelector(IAuction.AuctionNotStarted.selector, start));
@@ -201,7 +356,7 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
     // ------------------------------------------------------------------
 
     function testBuySplitLockedTermsBuyerAttributionAndZeroCustody() public {
-        (uint256 lotId, uint64 start,) = _createDefaultLot("alpha");
+        (uint256 lotId, bytes32 h, uint64 start,) = _createDefaultLot("alpha");
         vm.warp(start + 500); // midpoint -> 600e6
         uint256 expectedPrice = 600e6;
         assertEq(auction.currentPrice(lotId), expectedPrice);
@@ -221,7 +376,7 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         );
 
         vm.prank(buyer);
-        uint256 tokenId = auction.buy(lotId, recipient, expectedPrice, 10e6, 250, vm.getBlockTimestamp());
+        uint256 tokenId = auction.buy(lotId, h, recipient, expectedPrice, 10e6, 250, vm.getBlockTimestamp());
 
         assertEq(tokenId, expectedTokenId);
         assertEq(registry.ownerOf(tokenId), recipient);
@@ -251,7 +406,7 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         // Double-buy reverts LotNotActive
         vm.prank(buyer);
         vm.expectRevert(IAuction.LotNotActive.selector);
-        auction.buy(lotId, buyer, expectedPrice, 10e6, 250, vm.getBlockTimestamp());
+        auction.buy(lotId, h, buyer, expectedPrice, 10e6, 250, vm.getBlockTimestamp());
     }
 
     function testEmojiLabelAndFiveYearPurchase() public {
@@ -261,10 +416,11 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
 
         vm.prank(op);
         uint256 lotId = auction.createLot(tldId, ONE_EMOJI, 5, 500e6, 100e6, start, end, 50e6, 250);
+        bytes32 h = auction.lotHash(lotId);
 
         vm.warp(end);
         vm.prank(buyer);
-        uint256 tokenId = auction.buy(lotId, buyer, 100e6, 50e6, 250, end);
+        uint256 tokenId = auction.buy(lotId, h, buyer, 100e6, 50e6, 250, end);
 
         assertEq(registry.ownerOf(tokenId), buyer);
         assertEq(registry.expiresAt(tokenId), end + 5 * 365 days);
@@ -281,6 +437,7 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         uint64 end = start + 1_000;
         vm.prank(op);
         uint256 lotId = auction.createLot(tldId, "renewcap", 1, 500e6, 100e6, start, end, 15e6, 250);
+        bytes32 h = auction.lotHash(lotId);
 
         uint256 balBefore = token.balanceOf(buyer);
 
@@ -290,7 +447,7 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
 
         vm.prank(buyer);
         vm.expectRevert(abi.encodeWithSelector(IAuction.RenewalPriceAboveMax.selector, 16e6, 15e6));
-        auction.buy(lotId, buyer, 500e6, 20e6, 250, end);
+        auction.buy(lotId, h, buyer, 500e6, 20e6, 250, end);
         assertEq(token.balanceOf(buyer), balBefore);
 
         // Operator sets renewal within lot cap (14e6 <= 15e6) but above buyer cap (12e6) -> reverts
@@ -299,12 +456,12 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
 
         vm.prank(buyer);
         vm.expectRevert(abi.encodeWithSelector(IAuction.RenewalPriceAboveMax.selector, 14e6, 12e6));
-        auction.buy(lotId, buyer, 500e6, 12e6, 250, end);
+        auction.buy(lotId, h, buyer, 500e6, 12e6, 250, end);
         assertEq(token.balanceOf(buyer), balBefore);
 
         // Matching buyer cap succeeds cleanly
         vm.prank(buyer);
-        uint256 tokenId = auction.buy(lotId, buyer, 500e6, 14e6, 250, end);
+        uint256 tokenId = auction.buy(lotId, h, buyer, 500e6, 14e6, 250, end);
         assertEq(registry.lockedRenewalPrice(tokenId), 14e6);
     }
 
@@ -314,6 +471,7 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         uint64 end = start + 1_000;
         vm.prank(op);
         uint256 lotId = auction.createLot(tldId, "roycap", 1, 500e6, 100e6, start, end, 10e6, 500);
+        bytes32 h = auction.lotHash(lotId);
 
         uint256 balBefore = token.balanceOf(buyer);
 
@@ -323,7 +481,7 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
 
         vm.prank(buyer);
         vm.expectRevert(abi.encodeWithSelector(IAuction.RoyaltyAboveMax.selector, 600, 500));
-        auction.buy(lotId, buyer, 500e6, 10e6, 1_000, end);
+        auction.buy(lotId, h, buyer, 500e6, 10e6, 1_000, end);
         assertEq(token.balanceOf(buyer), balBefore);
 
         // Operator lowers royalty within lot cap (400 <= 500) but above buyer cap (300) -> reverts
@@ -332,17 +490,17 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
 
         vm.prank(buyer);
         vm.expectRevert(abi.encodeWithSelector(IAuction.RoyaltyAboveMax.selector, 400, 300));
-        auction.buy(lotId, buyer, 500e6, 10e6, 300, end);
+        auction.buy(lotId, h, buyer, 500e6, 10e6, 300, end);
         assertEq(token.balanceOf(buyer), balBefore);
 
         // Matching buyer cap succeeds cleanly
         vm.prank(buyer);
-        uint256 tokenId = auction.buy(lotId, buyer, 500e6, 10e6, 400, end);
+        uint256 tokenId = auction.buy(lotId, h, buyer, 500e6, 10e6, 400, end);
         assertEq(registry.lockedRoyaltyBps(tokenId), 400);
     }
 
     function testBuyerProtectionRegistryMutationsRevertCleanly() public {
-        (uint256 lotId, uint64 start, uint64 end) = _createDefaultLot("guarded");
+        (uint256 lotId, bytes32 h, uint64 start, uint64 end) = _createDefaultLot("guarded");
         vm.warp(start);
         uint256 balBefore = token.balanceOf(buyer);
 
@@ -351,7 +509,7 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         registry.setSalesEnabled(tldId, false);
         vm.prank(buyer);
         vm.expectRevert(IAuction.SalesDisabled.selector);
-        auction.buy(lotId, buyer, 1_000e6, 10e6, 250, end);
+        auction.buy(lotId, h, buyer, 1_000e6, 10e6, 250, end);
         assertEq(token.balanceOf(buyer), balBefore);
         vm.prank(op);
         registry.setSalesEnabled(tldId, true);
@@ -361,7 +519,7 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         registry.setSeller(tldId, address(auction), false);
         vm.prank(buyer);
         vm.expectRevert(IAuction.SellerNotApproved.selector);
-        auction.buy(lotId, buyer, 1_000e6, 10e6, 250, end);
+        auction.buy(lotId, h, buyer, 1_000e6, 10e6, 250, end);
         assertEq(token.balanceOf(buyer), balBefore);
         vm.prank(op);
         registry.setSeller(tldId, address(auction), true);
@@ -371,7 +529,7 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         registry.setReservations(tldId, _oneStr("guarded"), _oneAddr(address(0)));
         vm.prank(buyer);
         vm.expectRevert(abi.encodeWithSelector(IAuction.NotReservedForAuction.selector, address(0)));
-        auction.buy(lotId, buyer, 1_000e6, 10e6, 250, end);
+        auction.buy(lotId, h, buyer, 1_000e6, 10e6, 250, end);
         assertEq(token.balanceOf(buyer), balBefore);
         vm.prank(op);
         registry.setReservations(tldId, _oneStr("guarded"), _oneAddr(address(auction)));
@@ -381,7 +539,7 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         registry.setPremiumPrices(tldId, _onePrem("guarded", 50e6, 10e6));
         vm.prank(buyer);
         vm.expectRevert(abi.encodeWithSelector(IAuction.LabelNotLockedForAuction.selector, 50e6));
-        auction.buy(lotId, buyer, 1_000e6, 10e6, 250, end);
+        auction.buy(lotId, h, buyer, 1_000e6, 10e6, 250, end);
         assertEq(token.balanceOf(buyer), balBefore);
         vm.prank(op);
         registry.setPremiumPrices(tldId, _onePrem("guarded", NFS, 10e6));
@@ -395,24 +553,24 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
 
         vm.prank(buyer);
         vm.expectRevert(abi.encodeWithSelector(IAuction.LabelNotAvailable.selector, IShared.Status.Active));
-        auction.buy(lotId, buyer, 1_000e6, 10e6, 250, end);
+        auction.buy(lotId, h, buyer, 1_000e6, 10e6, 250, end);
         assertEq(token.balanceOf(buyer), balBefore);
         assertEq(token.balanceOf(address(auction)), 0);
     }
 
     function testBuyerProtectionDeadlineAndMaxPrice() public {
-        (uint256 lotId, uint64 start, uint64 end) = _createDefaultLot("slip");
+        (uint256 lotId, bytes32 h, uint64 start, uint64 end) = _createDefaultLot("slip");
         vm.warp(start);
 
         // Deadline passed
         vm.prank(buyer);
         vm.expectRevert(IAuction.DeadlinePassed.selector);
-        auction.buy(lotId, buyer, 1_000e6, 10e6, 250, start - 1);
+        auction.buy(lotId, h, buyer, 1_000e6, 10e6, 250, start - 1);
 
         // Price above maxPrice
         vm.prank(buyer);
         vm.expectRevert(abi.encodeWithSelector(IAuction.PriceAboveMax.selector, 1_000e6, 999e6));
-        auction.buy(lotId, buyer, 999e6, 10e6, 250, end);
+        auction.buy(lotId, h, buyer, 999e6, 10e6, 250, end);
     }
 
     // ------------------------------------------------------------------
@@ -475,12 +633,12 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
     }
 
     function testOperatorReplacementTransfersAuthority() public {
-        (uint256 lotId,,) = _createDefaultLot("handover");
+        (uint256 lotId, bytes32 h,,) = _createDefaultLot("handover");
 
         // Non-operator cannot cancel
         vm.prank(stranger);
         vm.expectRevert(IAuction.Unauthorized.selector);
-        auction.cancelLot(lotId);
+        auction.cancelLot(lotId, h);
 
         // Controller replaces operator (without retiring policy)
         vm.prank(tldController);
@@ -489,13 +647,13 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         // Old operator can no longer cancel or create
         vm.prank(op);
         vm.expectRevert(IAuction.Unauthorized.selector);
-        auction.cancelLot(lotId);
+        auction.cancelLot(lotId, h);
 
-        // New operator can cancel the existing lot
+        // New operator can cancel the existing lot with its stored lotHash
         vm.expectEmit(true, true, false, true, address(auction));
         emit IAuction.LotCancelled(lotId, newOp, false);
         vm.prank(newOp);
-        auction.cancelLot(lotId);
+        auction.cancelLot(lotId, h);
 
         assertEq(uint8(auction.getLot(lotId).status), uint8(IAuction.LotStatus.Cancelled));
         assertEq(auction.activeLotId(tldId, keccak256(bytes("handover"))), 0);
@@ -510,18 +668,18 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
     }
 
     function testRecipientValidationAndRejectingReceiverAtomicRollback() public {
-        (uint256 lotId, uint64 start, uint64 end) = _createDefaultLot("atomic");
+        (uint256 lotId, bytes32 h, uint64 start, uint64 end) = _createDefaultLot("atomic");
         vm.warp(start);
 
         // address(0) rejected
         vm.prank(buyer);
         vm.expectRevert(IAuction.InvalidRecipient.selector);
-        auction.buy(lotId, address(0), 1_000e6, 10e6, 250, end);
+        auction.buy(lotId, h, address(0), 1_000e6, 10e6, 250, end);
 
         // address(auction) rejected
         vm.prank(buyer);
         vm.expectRevert(IAuction.InvalidRecipient.selector);
-        auction.buy(lotId, address(auction), 1_000e6, 10e6, 250, end);
+        auction.buy(lotId, h, address(auction), 1_000e6, 10e6, 250, end);
 
         // ERC-721 rejecting receiver atomically reverts without trapping funds or closing lot
         AuctionRejectingReceiver badRecv = new AuctionRejectingReceiver();
@@ -531,7 +689,7 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
 
         vm.prank(buyer);
         vm.expectRevert();
-        auction.buy(lotId, address(badRecv), 1_000e6, 10e6, 250, end);
+        auction.buy(lotId, h, address(badRecv), 1_000e6, 10e6, 250, end);
 
         assertEq(token.balanceOf(buyer), buyerBalBefore);
         assertEq(token.balanceOf(address(auction)), 0);
@@ -543,12 +701,12 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
 
         // Valid recipient can still buy the same lot cleanly
         vm.prank(buyer);
-        uint256 tokenId = auction.buy(lotId, recipient, 1_000e6, 10e6, 250, end);
+        uint256 tokenId = auction.buy(lotId, h, recipient, 1_000e6, 10e6, 250, end);
         assertEq(registry.ownerOf(tokenId), recipient);
     }
 
     function testPermissionlessExpireLotAllowsRelisting() public {
-        (uint256 lotId, uint64 start, uint64 end) = _createDefaultLot("relist");
+        (uint256 lotId,, uint64 start, uint64 end) = _createDefaultLot("relist");
 
         // Cannot create duplicate while active
         vm.prank(op);
@@ -600,11 +758,315 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         uint64 end = start + 1_000;
         vm.prank(op);
         uint256 lotId = auction.createLot(tldId, "phoenix", 1, 300e6, 100e6, start, end, 12e6, 250);
+        bytes32 h = auction.lotHash(lotId);
+        assertEq(auction.getLot(lotId).expectedGeneration, 2);
 
         vm.prank(buyer);
-        uint256 gen2 = auction.buy(lotId, recipient, 300e6, 12e6, 250, end);
+        uint256 gen2 = auction.buy(lotId, h, recipient, 300e6, 12e6, 250, end);
         assertEq(registry.generationOf(gen2), 2);
         assertEq(registry.ownerOf(gen2), recipient);
         assertEq(uint8(registry.status(gen1)), uint8(IShared.Status.Superseded));
+    }
+
+    // ------------------------------------------------------------------
+    // 6. Rollback ID-reuse protection (buy + cancelLot)
+    // ------------------------------------------------------------------
+
+    function testRollbackIdReuseDifferentNameBlocksBuyAndCancel() public {
+        _lockLabel("namea", 10e6);
+        _lockLabel("nameb", 10e6);
+        uint64 start = uint64(vm.getBlockTimestamp());
+        uint64 end = start + 1_000;
+
+        uint256 snap = vm.snapshotState();
+
+        // Pre-rollback: lot 1 is "namea"
+        vm.prank(op);
+        uint256 lotIdA = auction.createLot(tldId, "namea", 1, 500e6, 100e6, start, end, 10e6, 250);
+        assertEq(lotIdA, 1);
+        bytes32 hashA = auction.lotHash(lotIdA);
+
+        // Chain rollback restores nextLotId to 0; lot 1 is now "nameb"
+        vm.revertToState(snap);
+        vm.prank(op);
+        uint256 lotIdB = auction.createLot(tldId, "nameb", 1, 500e6, 100e6, start, end, 10e6, 250);
+        assertEq(lotIdB, 1);
+        bytes32 hashB = auction.lotHash(lotIdB);
+        assertTrue(hashA != hashB);
+
+        uint256 balBefore = token.balanceOf(buyer);
+
+        // Prepared buy(1, hashA, ...) reverts LotMismatch with zero balance/allowance change
+        vm.prank(buyer);
+        vm.expectRevert(abi.encodeWithSelector(IAuction.LotMismatch.selector, hashB, hashA));
+        auction.buy(1, hashA, buyer, 500e6, 10e6, 250, end);
+        assertEq(token.balanceOf(buyer), balBefore);
+        assertEq(token.allowance(address(auction), address(registry)), 0);
+
+        // Prepared cancelLot(1, hashA) also reverts LotMismatch and leaves lot 1 (nameb) Active
+        vm.prank(op);
+        vm.expectRevert(abi.encodeWithSelector(IAuction.LotMismatch.selector, hashB, hashA));
+        auction.cancelLot(1, hashA);
+
+        assertEq(uint8(auction.getLot(1).status), uint8(IAuction.LotStatus.Active));
+        assertEq(auction.activeLotId(tldId, keccak256(bytes("nameb"))), 1);
+    }
+
+    function testRollbackIdReuseSameNameDifferentYearsAndScheduleBlocksBuyAndCancel() public {
+        _lockLabel("same", 10e6);
+        uint64 start = uint64(vm.getBlockTimestamp());
+        uint64 end = start + 1_000;
+
+        uint256 snap = vm.snapshotState();
+
+        // Pre-rollback: lot 1 is "same", 1 year, [start, end]
+        vm.prank(op);
+        uint256 lotId1 = auction.createLot(tldId, "same", 1, 500e6, 100e6, start, end, 10e6, 250);
+        assertEq(lotId1, 1);
+        bytes32 hash1 = auction.lotHash(1);
+
+        // Rollback 1: same name, ONLY years_ changed (1 -> 2)
+        vm.revertToState(snap);
+        vm.prank(op);
+        uint256 lotIdYears = auction.createLot(tldId, "same", 2, 500e6, 100e6, start, end, 10e6, 250);
+        assertEq(lotIdYears, 1);
+        bytes32 hashYears = auction.lotHash(1);
+        assertTrue(hashYears != hash1);
+
+        vm.prank(buyer);
+        vm.expectRevert(abi.encodeWithSelector(IAuction.LotMismatch.selector, hashYears, hash1));
+        auction.buy(1, hash1, buyer, 500e6, 10e6, 250, end);
+
+        vm.prank(op);
+        vm.expectRevert(abi.encodeWithSelector(IAuction.LotMismatch.selector, hashYears, hash1));
+        auction.cancelLot(1, hash1);
+
+        // Rollback 2: same name and years_, ONLY schedule (startTime/endTime) changed
+        vm.revertToState(snap);
+        vm.prank(op);
+        uint256 lotIdSched = auction.createLot(tldId, "same", 1, 500e6, 100e6, start + 1, end + 1, 10e6, 250);
+        assertEq(lotIdSched, 1);
+        bytes32 hashSched = auction.lotHash(1);
+        assertTrue(hashSched != hash1);
+
+        vm.warp(start + 1);
+        vm.prank(buyer);
+        vm.expectRevert(abi.encodeWithSelector(IAuction.LotMismatch.selector, hashSched, hash1));
+        auction.buy(1, hash1, buyer, 500e6, 10e6, 250, end + 1);
+
+        vm.prank(op);
+        vm.expectRevert(abi.encodeWithSelector(IAuction.LotMismatch.selector, hashSched, hash1));
+        auction.cancelLot(1, hash1);
+    }
+
+    // ------------------------------------------------------------------
+    // 7. Binding & generation pinning (refresh survives, rebind & rollover rejected)
+    // ------------------------------------------------------------------
+
+    function testRoutineRefreshSurvivesActiveAuction() public {
+        (uint256 lotId, bytes32 h, uint64 start, uint64 end) = _createDefaultLot("refreshok");
+
+        // Advance time and perform a routine 30-day refreshNamespace
+        vm.warp(start + 200);
+        _refresh(tldId, uint64(vm.getBlockTimestamp() + 30 days));
+
+        // Active lot still settles cleanly
+        vm.prank(buyer);
+        uint256 tokenId = auction.buy(lotId, h, recipient, 1_000e6, 10e6, 250, end);
+        assertEq(registry.ownerOf(tokenId), recipient);
+    }
+
+    function testRebindRejectsOldLotBuyButAllowsNewOperatorCancelAndRelist() public {
+        (uint256 lotId, bytes32 oldHash, uint64 start, uint64 end) = _createDefaultLot("rebound");
+        vm.warp(start + 10);
+
+        // Checker-attested rebindNamespace to newController / newOp
+        IShared.Authority memory beforeAuth = registry.authority(tldId);
+        uint64 now_ = uint64(vm.getBlockTimestamp());
+        bytes32 newAuthHash = keccak256("new-hns-authorization");
+        IShared.NamespaceAttestation memory att = IShared.NamespaceAttestation({
+            action: IShared.AttestationAction.Rebind,
+            namespaceId: tldId,
+            controller: newController,
+            authorizationHash: newAuthHash,
+            evidenceHash: keccak256("rebind-evidence"),
+            observedAt: now_,
+            validUntil: now_ + 30 days,
+            submitBy: now_ + 600,
+            checkerEpoch: registry.checkerEpoch(),
+            expectedRevision: beforeAuth.bindingRevision
+        });
+        bytes[] memory sigs = _signAttestation1(att);
+        vm.prank(newController);
+        registry.rebindNamespace(att, sigs, newOp, payee, 10e6);
+
+        // New controller enables issuance, new operator re-approves seller, sales, NOT_FOR_SALE, and reservation
+        vm.prank(newController);
+        registry.setNamespaceIssuance(tldId, true);
+        vm.startPrank(newOp);
+        registry.setSeller(tldId, address(auction), true);
+        registry.setSalesEnabled(tldId, true);
+        registry.setPremiumPrices(tldId, _onePrem("rebound", NFS, 10e6));
+        registry.setReservations(tldId, _oneStr("rebound"), _oneAddr(address(auction)));
+        vm.stopPrank();
+
+        // Buying old lot reverts BindingChanged
+        uint256 balBefore = token.balanceOf(buyer);
+        vm.prank(buyer);
+        vm.expectRevert(
+            abi.encodeWithSelector(IAuction.BindingChanged.selector, beforeAuth.bindingRevision + 1, newAuthHash)
+        );
+        auction.buy(lotId, oldHash, buyer, 1_000e6, 10e6, 250, end);
+        assertEq(token.balanceOf(buyer), balBefore);
+
+        // New operator can still cancel old lot against its stored lotHash and create a fresh lot
+        vm.prank(newOp);
+        auction.cancelLot(lotId, oldHash);
+        assertEq(uint8(auction.getLot(lotId).status), uint8(IAuction.LotStatus.Cancelled));
+
+        vm.prank(newOp);
+        uint256 freshLotId = auction.createLot(tldId, "rebound", 1, 400e6, 100e6, now_, now_ + 1_000, 10e6, 250);
+        bytes32 freshHash = auction.lotHash(freshLotId);
+
+        vm.prank(buyer);
+        uint256 tokenId = auction.buy(freshLotId, freshHash, recipient, 400e6, 10e6, 250, now_ + 1_000);
+        assertEq(registry.ownerOf(tokenId), recipient);
+    }
+
+    function testGenerationRolloverRejectsOldLotBuyButAllowsCancelAndRelist() public {
+        _lockLabel("rollover", 10e6);
+        uint64 start = uint64(vm.getBlockTimestamp());
+        uint64 end = start + 500 days; // long window spanning expiry + grace
+        vm.prank(op);
+        uint256 lotId = auction.createLot(tldId, "rollover", 1, 500e6, 100e6, start, end, 10e6, 250);
+        bytes32 oldHash = auction.lotHash(lotId);
+
+        // Operator unreserves, gifts gen 1, waits past expiry + grace (Released), refreshes, re-locks & re-reserves
+        vm.startPrank(op);
+        registry.setReservations(tldId, _oneStr("rollover"), _oneAddr(address(0)));
+        uint256 gen1 = registry.gift(tldId, "rollover", holder);
+        vm.stopPrank();
+
+        vm.warp(uint256(registry.expiresAt(gen1)) + 30 days);
+        assertEq(uint8(registry.status(gen1)), uint8(IShared.Status.Released));
+        _refresh(tldId, uint64(vm.getBlockTimestamp() + 30 days));
+        _lockLabel("rollover", 10e6);
+
+        // Buying old gen-1 lot reverts GenerationChanged(2, 1)
+        uint256 balBefore = token.balanceOf(buyer);
+        vm.prank(buyer);
+        vm.expectRevert(abi.encodeWithSelector(IAuction.GenerationChanged.selector, uint64(2), uint64(1)));
+        auction.buy(lotId, oldHash, buyer, 500e6, 10e6, 250, end);
+        assertEq(token.balanceOf(buyer), balBefore);
+
+        // Operator cancels old lot and relists for gen 2
+        vm.prank(op);
+        auction.cancelLot(lotId, oldHash);
+
+        uint64 nextStart = uint64(vm.getBlockTimestamp());
+        vm.prank(op);
+        uint256 lotId2 = auction.createLot(tldId, "rollover", 1, 300e6, 100e6, nextStart, nextStart + 1_000, 10e6, 250);
+        bytes32 hash2 = auction.lotHash(lotId2);
+        assertEq(auction.getLot(lotId2).expectedGeneration, 2);
+
+        vm.prank(buyer);
+        uint256 gen2 = auction.buy(lotId2, hash2, recipient, 300e6, 10e6, 250, nextStart + 1_000);
+        assertEq(registry.generationOf(gen2), 2);
+        assertEq(registry.ownerOf(gen2), recipient);
+    }
+
+    // ------------------------------------------------------------------
+    // 8. Explicit onERC721Received reentry tests (ordinary + operator)
+    // ------------------------------------------------------------------
+
+    function testReentryOnERC721ReceivedAsOrdinaryRecipient() public {
+        (uint256 lot1, bytes32 hash1, uint64 start, uint64 end) = _createDefaultLot("reenter1");
+        (uint256 lot2, bytes32 hash2,,) = _createDefaultLot("reenter2");
+        vm.warp(start);
+
+        ReenteringAuctionReceiver receiver = new ReenteringAuctionReceiver(auction, registry, tldId, payee);
+        _fundBuyer(address(receiver), 10_000e6);
+        vm.prank(address(receiver));
+        token.approve(address(registry), type(uint256).max);
+        receiver.configure(lot1, hash1, "reenter1", lot2, hash2, start, end);
+
+        uint256 buyerBalBefore = token.balanceOf(buyer);
+        vm.prank(buyer);
+        uint256 tokenId = auction.buy(lot1, hash1, address(receiver), 1_000e6, 10e6, 250, end);
+
+        assertTrue(receiver.callbackRan());
+        bytes memory reentrantErr =
+            abi.encodeWithSelector(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        assertEq(receiver.buyErr(), reentrantErr);
+        assertEq(receiver.cancelErr(), abi.encodeWithSelector(IAuction.LotNotActive.selector));
+        assertEq(receiver.expireErr(), abi.encodeWithSelector(IAuction.LotNotActive.selector));
+        assertEq(receiver.createErr(), abi.encodeWithSelector(IAuction.Unauthorized.selector));
+        assertEq(receiver.regRegisterErr(), reentrantErr);
+        assertEq(receiver.regSellErr(), reentrantErr);
+        assertEq(receiver.regGiftErr(), abi.encodeWithSelector(IShared.Unauthorized.selector));
+        assertEq(receiver.regRenewErr(), reentrantErr);
+        assertEq(receiver.regWithdrawErr(), reentrantErr);
+
+        // Purchase still settled cleanly with zero residual auction balance/allowance
+        assertEq(registry.ownerOf(tokenId), address(receiver));
+        assertEq(buyerBalBefore - token.balanceOf(buyer), 1_000e6);
+        assertEq(token.balanceOf(address(auction)), 0);
+        assertEq(token.allowance(address(auction), address(registry)), 0);
+        assertEq(uint8(auction.getLot(lot1).status), uint8(IAuction.LotStatus.Settled));
+        assertEq(uint8(auction.getLot(lot2).status), uint8(IAuction.LotStatus.Active));
+    }
+
+    function testReentryOnERC721ReceivedAsLiveOperator() public {
+        ReenteringAuctionReceiver opReceiver = new ReenteringAuctionReceiver(auction, registry, tldId, payee);
+        _fundBuyer(address(opReceiver), 10_000e6);
+        vm.prank(address(opReceiver));
+        token.approve(address(registry), type(uint256).max);
+
+        // Transfer operator role to opReceiver (without retiring policy) and re-enable sales
+        vm.prank(tldController);
+        registry.setNamespaceOperator(tldId, address(opReceiver), payee, 0, false);
+        vm.prank(address(opReceiver));
+        registry.setSalesEnabled(tldId, true);
+
+        _lockLabelAs(address(opReceiver), "opre1", 10e6);
+        _lockLabelAs(address(opReceiver), "opre2", 10e6);
+        uint64 start = uint64(vm.getBlockTimestamp());
+        uint64 end = start + 1_000;
+
+        vm.startPrank(address(opReceiver));
+        uint256 lot1 = auction.createLot(tldId, "opre1", 1, 500e6, 100e6, start, end, 10e6, 250);
+        uint256 lot2 = auction.createLot(tldId, "opre2", 1, 500e6, 100e6, start, end, 10e6, 250);
+        vm.stopPrank();
+        bytes32 hash1 = auction.lotHash(lot1);
+        bytes32 hash2 = auction.lotHash(lot2);
+
+        opReceiver.configure(lot1, hash1, "opre1", lot2, hash2, start, end);
+
+        uint256 buyerBalBefore = token.balanceOf(buyer);
+        vm.prank(buyer);
+        uint256 tokenId = auction.buy(lot1, hash1, address(opReceiver), 500e6, 10e6, 250, end);
+
+        assertTrue(opReceiver.callbackRan());
+        bytes memory reentrantErr =
+            abi.encodeWithSelector(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        assertEq(opReceiver.buyErr(), reentrantErr);
+        assertEq(opReceiver.cancelErr(), abi.encodeWithSelector(IAuction.LotNotActive.selector));
+        assertEq(opReceiver.expireErr(), abi.encodeWithSelector(IAuction.LotNotActive.selector));
+        assertEq(
+            opReceiver.createErr(), abi.encodeWithSelector(IAuction.LabelNotAvailable.selector, IShared.Status.Active)
+        );
+        assertEq(opReceiver.regRegisterErr(), reentrantErr);
+        assertEq(opReceiver.regSellErr(), reentrantErr);
+        assertEq(opReceiver.regGiftErr(), reentrantErr);
+        assertEq(opReceiver.regRenewErr(), reentrantErr);
+        assertEq(opReceiver.regWithdrawErr(), reentrantErr);
+
+        // Purchase still settled cleanly with zero residual auction balance/allowance
+        assertEq(registry.ownerOf(tokenId), address(opReceiver));
+        assertEq(buyerBalBefore - token.balanceOf(buyer), 500e6);
+        assertEq(token.balanceOf(address(auction)), 0);
+        assertEq(token.allowance(address(auction), address(registry)), 0);
+        assertEq(uint8(auction.getLot(lot1).status), uint8(IAuction.LotStatus.Settled));
+        assertEq(uint8(auction.getLot(lot2).status), uint8(IAuction.LotStatus.Active));
     }
 }
