@@ -366,26 +366,28 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         uint256 pirateOwedBefore = registry.pirateOwed();
         uint64 claimsBefore = registry.policy(tldId).totalClaims;
 
-        bytes32 labelHash = keccak256(bytes("alpha"));
-        bytes32 nameKey = registry.nameKeyFor(tldId, "alpha");
-        uint256 expectedTokenId = registry.tokenIdFor(nameKey, 1);
+        {
+            bytes32 labelHash = keccak256(bytes("alpha"));
+            uint256 expectedTokenId = registry.tokenIdFor(registry.nameKeyFor(tldId, "alpha"), 1);
 
-        vm.expectEmit(true, true, true, true, address(auction));
-        emit IAuction.LotSettled(
-            lotId, tldId, labelHash, expectedTokenId, buyer, recipient, expectedPrice, 2, 10e6, 250
-        );
+            vm.expectEmit(true, true, true, true, address(auction));
+            emit IAuction.LotSettled(
+                lotId, tldId, labelHash, expectedTokenId, buyer, recipient, expectedPrice, 2, 10e6, 250
+            );
 
-        vm.prank(buyer);
-        uint256 tokenId = auction.buy(lotId, h, recipient, expectedPrice, 10e6, 250, vm.getBlockTimestamp());
+            vm.prank(buyer);
+            uint256 tokenId = auction.buy(lotId, h, recipient, expectedPrice, 10e6, 250, vm.getBlockTimestamp());
 
-        assertEq(tokenId, expectedTokenId);
-        assertEq(registry.ownerOf(tokenId), recipient);
-        assertEq(registry.expiresAt(tokenId), vm.getBlockTimestamp() + 2 * 365 days);
-        assertEq(registry.lockedRenewalPrice(tokenId), 10e6);
-        assertEq(registry.lockedRoyaltyBps(tokenId), 250);
-        (address royaltyRecv, uint256 royaltyAmt) = registry.royaltyInfo(tokenId, 1_000e6);
-        assertEq(royaltyRecv, payee);
-        assertEq(royaltyAmt, 25e6);
+            assertEq(tokenId, expectedTokenId);
+            assertEq(registry.ownerOf(tokenId), recipient);
+            assertEq(registry.expiresAt(tokenId), vm.getBlockTimestamp() + 2 * 365 days);
+            assertEq(registry.lockedRenewalPrice(tokenId), 10e6);
+            assertEq(registry.lockedRoyaltyBps(tokenId), 250);
+            (address royaltyRecv, uint256 royaltyAmt) = registry.royaltyInfo(tokenId, 1_000e6);
+            assertEq(royaltyRecv, payee);
+            assertEq(royaltyAmt, 25e6);
+            assertEq(auction.activeLotId(tldId, labelHash), 0);
+        }
 
         // Exact 90% payee / 10% platform split
         assertEq(buyerBalBefore - token.balanceOf(buyer), expectedPrice);
@@ -399,8 +401,7 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         assertEq(token.balanceOf(address(auction)), 0);
         assertEq(token.allowance(address(auction), address(registry)), 0);
 
-        // Lot is settled and activeLotId cleared
-        assertEq(auction.activeLotId(tldId, labelHash), 0);
+        // Lot is settled
         assertEq(uint8(auction.getLot(lotId).status), uint8(IAuction.LotStatus.Settled));
 
         // Double-buy reverts LotNotActive
@@ -880,25 +881,26 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         (uint256 lotId, bytes32 oldHash, uint64 start, uint64 end) = _createDefaultLot("rebound");
         vm.warp(start + 10);
 
-        // Checker-attested rebindNamespace to newController / newOp
-        IShared.Authority memory beforeAuth = registry.authority(tldId);
         uint64 now_ = uint64(vm.getBlockTimestamp());
         bytes32 newAuthHash = keccak256("new-hns-authorization");
-        IShared.NamespaceAttestation memory att = IShared.NamespaceAttestation({
-            action: IShared.AttestationAction.Rebind,
-            namespaceId: tldId,
-            controller: newController,
-            authorizationHash: newAuthHash,
-            evidenceHash: keccak256("rebind-evidence"),
-            observedAt: now_,
-            validUntil: now_ + 30 days,
-            submitBy: now_ + 600,
-            checkerEpoch: registry.checkerEpoch(),
-            expectedRevision: beforeAuth.bindingRevision
-        });
-        bytes[] memory sigs = _signAttestation1(att);
-        vm.prank(newController);
-        registry.rebindNamespace(att, sigs, newOp, payee, 10e6);
+        uint64 oldBindingRev = registry.authority(tldId).bindingRevision;
+        {
+            IShared.NamespaceAttestation memory att = IShared.NamespaceAttestation({
+                action: IShared.AttestationAction.Rebind,
+                namespaceId: tldId,
+                controller: newController,
+                authorizationHash: newAuthHash,
+                evidenceHash: keccak256("rebind-evidence"),
+                observedAt: now_,
+                validUntil: now_ + 30 days,
+                submitBy: now_ + 600,
+                checkerEpoch: registry.checkerEpoch(),
+                expectedRevision: oldBindingRev
+            });
+            bytes[] memory sigs = _signAttestation1(att);
+            vm.prank(newController);
+            registry.rebindNamespace(att, sigs, newOp, payee, 10e6);
+        }
 
         // New controller enables issuance, new operator re-approves seller, sales, NOT_FOR_SALE, and reservation
         vm.prank(newController);
@@ -911,13 +913,13 @@ contract SharedNameFallingAuctionV5Test is SharedNameRegistryV5TestBase {
         vm.stopPrank();
 
         // Buying old lot reverts BindingChanged
-        uint256 balBefore = token.balanceOf(buyer);
-        vm.prank(buyer);
-        vm.expectRevert(
-            abi.encodeWithSelector(IAuction.BindingChanged.selector, beforeAuth.bindingRevision + 1, newAuthHash)
-        );
-        auction.buy(lotId, oldHash, buyer, 1_000e6, 10e6, 250, end);
-        assertEq(token.balanceOf(buyer), balBefore);
+        {
+            uint256 balBefore = token.balanceOf(buyer);
+            vm.prank(buyer);
+            vm.expectRevert(abi.encodeWithSelector(IAuction.BindingChanged.selector, oldBindingRev + 1, newAuthHash));
+            auction.buy(lotId, oldHash, buyer, 1_000e6, 10e6, 250, end);
+            assertEq(token.balanceOf(buyer), balBefore);
+        }
 
         // New operator can still cancel old lot against its stored lotHash and create a fresh lot
         vm.prank(newOp);
