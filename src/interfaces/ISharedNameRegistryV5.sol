@@ -373,6 +373,7 @@ interface ISharedNameRegistryV5 is IERC2981 {
     error RequestConflict();
     error NotActive(uint256 tokenId);
     error NotRenewable(Status status);
+    error ExpiryMismatch(uint64 current, uint64 expected);
     error InvalidYears();
     error TermTooLong();
     error DeadlinePassed();
@@ -504,7 +505,7 @@ interface ISharedNameRegistryV5 is IERC2981 {
         external
         returns (uint256 tokenId);
     function gift(bytes32 namespaceId, string calldata label, address recipient) external returns (uint256 tokenId);
-    function renew(uint256 tokenId, uint8 years_, uint256 maxCost, uint256 deadline) external;
+    function renew(uint256 tokenId, uint8 years_, uint64 expectedExpiry, uint256 maxCost, uint256 deadline) external;
     function setRecord(uint256 tokenId, bytes32 key, bytes calldata value) external;
     function setRecordManager(uint256 tokenId, address manager) external;
     function withdraw(address payee) external returns (uint256 amount);

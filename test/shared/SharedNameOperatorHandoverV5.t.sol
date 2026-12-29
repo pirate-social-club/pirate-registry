@@ -553,8 +553,9 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
 
         // The issued name keeps its locked renewal price and the new payee receives the renewal.
         assertEq(registry.lockedRenewalPrice(id), RENEWAL_PRICE);
+        uint64 exp1 = registry.expiresAt(id);
         vm.prank(buyer);
-        registry.renew(id, 1, RENEWAL_PRICE, vm.getBlockTimestamp());
+        registry.renew(id, 1, exp1, RENEWAL_PRICE, vm.getBlockTimestamp());
         assertEq(registry.owedBalance(replacementPayee), 85_000);
     }
 
@@ -787,8 +788,9 @@ contract SharedNameOperatorHandoverV5Test is SharedNameRegistryV5TestBase {
         registry.setNamespaceOperator(cns, newOp, replacementPayee, 0, false);
         assertEq(registry.owedBalance(payee), 85e6);
         assertEq(registry.lockedRenewalPrice(id), RENEWAL_PRICE);
+        uint64 exp2 = registry.expiresAt(id);
         vm.prank(buyer);
-        registry.renew(id, 1, RENEWAL_PRICE, vm.getBlockTimestamp());
+        registry.renew(id, 1, exp2, RENEWAL_PRICE, vm.getBlockTimestamp());
         assertEq(registry.owedBalance(replacementPayee), 85_000);
     }
 }

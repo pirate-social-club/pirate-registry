@@ -1263,15 +1263,19 @@ contract SharedNameRegistryV5 is IERC4906, ERC721, EIP712, ReentrancyGuardTransi
         );
     }
 
-    function renew(uint256 tokenId, uint8 years_, uint256 maxCost, uint256 deadline) external nonReentrant {
+    function renew(uint256 tokenId, uint8 years_, uint64 expectedExpiry, uint256 maxCost, uint256 deadline)
+        external
+        nonReentrant
+    {
         if (block.timestamp > deadline) revert DeadlinePassed();
         if (years_ == 0 || years_ > MAX_RENEWAL_YEARS) revert InvalidYears();
         Status state = _status(tokenId);
         if (state != Status.Active && state != Status.Grace) revert NotRenewable(state);
         TokenState storage t = _tokens[tokenId];
         _requireHolderMutationsOpen(t.namespaceId);
+        if (t.expiry != expectedExpiry) revert ExpiryMismatch(t.expiry, expectedExpiry);
         uint256 expiry = uint256(t.expiry) + uint256(years_) * YEAR;
-        if (expiry > block.timestamp + MAX_REMAINING) revert TermTooLong();
+        if (expiry > block.timestamp + MAX_REMAINING || expiry > type(uint64).max) revert TermTooLong();
         uint256 cost = t.annualRenewalPrice * years_;
         if (cost > maxCost) revert CostAboveMax(cost, maxCost);
         t.expiry = uint64(expiry);
