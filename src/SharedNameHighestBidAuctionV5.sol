@@ -22,7 +22,11 @@ contract SharedNameHighestBidAuctionV5 is ReentrancyGuardTransient, ISharedNameH
     uint64 public constant EXTENSION_WINDOW = 10 minutes;
     uint64 public constant MAX_EXTENSION = 24 hours;
     uint64 public constant SETTLE_WINDOW = 7 days;
-    uint256 public constant REFUND_PUSH_GAS = 100_000;
+    uint256 public constant REFUND_PUSH_GAS = 300_000;
+    uint256 public constant REFUND_HELPER_GAS = 360_000;
+    uint256 public constant REFUND_OUTER_RESERVE = 60_000;
+
+    error InsufficientRefundGas();
 
     ISharedNameRegistryV5 public immutable override registry;
     IERC20 public immutable override paymentToken;
@@ -225,15 +229,22 @@ contract SharedNameHighestBidAuctionV5 is ReentrancyGuardTransient, ISharedNameH
         emit LotSettled(lotId, tokenId, target, price);
     }
 
-    function _creditAndTryRefund(uint256 lotId, address to, uint256 amount) private {
-        pendingRefunds[to] += amount;
+    function pushExactRefund(address to, uint256 amount) external {
+        if (msg.sender != address(this)) revert Unauthorized();
         uint256 balBefore = paymentToken.balanceOf(address(this));
+        if (balBefore < amount) revert();
         (bool ok, bytes memory ret) =
             address(paymentToken).call{gas: REFUND_PUSH_GAS}(abi.encodeCall(IERC20.transfer, (to, amount)));
-        if (
-            ok && (ret.length == 0 || (ret.length >= 32 && abi.decode(ret, (bool)))) && balBefore >= amount
-                && paymentToken.balanceOf(address(this)) == balBefore - amount
-        ) {
+        if (!ok) revert();
+        if (ret.length != 0 && (ret.length != 32 || abi.decode(ret, (uint256)) != 1)) revert();
+        if (paymentToken.balanceOf(address(this)) != balBefore - amount) revert();
+    }
+
+    function _creditAndTryRefund(uint256 lotId, address to, uint256 amount) private {
+        pendingRefunds[to] += amount;
+        if (gasleft() < REFUND_HELPER_GAS + REFUND_OUTER_RESERVE) revert InsufficientRefundGas();
+        (bool ok,) = address(this).call{gas: REFUND_HELPER_GAS}(abi.encodeCall(this.pushExactRefund, (to, amount)));
+        if (ok) {
             pendingRefunds[to] -= amount;
             totalEscrowed -= amount;
             emit RefundPaid(lotId, to, amount);

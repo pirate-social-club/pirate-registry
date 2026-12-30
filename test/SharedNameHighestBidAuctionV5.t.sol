@@ -88,6 +88,68 @@ contract MockFeeOnTransferToken is ERC20 {
     }
 }
 
+contract MockQuirkyReturnToken is ERC20 {
+    // 0 = normal true; 1 = debit + return uint256(2); 2 = debit + return false;
+    // 3 = debit + return hex"01"; 4 = debit + return empty; 5 = burn gas + normal true
+    mapping(address => uint8) public modeFor;
+    mapping(address => uint256) public burnGasFor;
+
+    constructor() ERC20("Quirky USDm", "qUSDm") {}
+
+    function decimals() public pure override returns (uint8) {
+        return 6;
+    }
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+
+    function setMode(address to, uint8 mode) external {
+        modeFor[to] = mode;
+    }
+
+    function setBurnGas(address to, uint256 gasToBurn) external {
+        modeFor[to] = 5;
+        burnGasFor[to] = gasToBurn;
+    }
+
+    function transfer(address to, uint256 value) public override returns (bool) {
+        uint8 m = modeFor[to];
+        if (m == 5) {
+            uint256 target = gasleft() > burnGasFor[to] ? gasleft() - burnGasFor[to] : 0;
+            uint256 acc;
+            while (gasleft() > target) {
+                unchecked {
+                    acc += uint256(keccak256(abi.encode(acc)));
+                }
+            }
+            if (acc == type(uint256).max) revert();
+            return super.transfer(to, value);
+        }
+        bool ok = super.transfer(to, value);
+        if (m == 0) return ok;
+        if (m == 1) {
+            assembly {
+                mstore(0x00, 2)
+                return(0x00, 0x20)
+            }
+        }
+        if (m == 2) return false;
+        if (m == 3) {
+            assembly {
+                mstore8(0x00, 1)
+                return(0x00, 0x01)
+            }
+        }
+        if (m == 4) {
+            assembly {
+                return(0x00, 0x00)
+            }
+        }
+        return ok;
+    }
+}
+
 contract HbaReenteringReceiver is IERC721Receiver {
     SharedNameHighestBidAuctionV5 public immutable auction;
     uint256 public lotId;
@@ -102,6 +164,7 @@ contract HbaReenteringReceiver is IERC721Receiver {
     bytes public claimErr;
     bytes public refundInvErr;
     bytes public refundExpErr;
+    bytes public refundExpToErr;
 
     constructor(SharedNameHighestBidAuctionV5 auction_) {
         auction = auction_;
@@ -146,6 +209,11 @@ contract HbaReenteringReceiver is IERC721Receiver {
             revert("reentrant refundExpired succeeded");
         } catch (bytes memory err) {
             refundExpErr = err;
+        }
+        try auction.refundExpiredTo(lotId, address(this)) {
+            revert("reentrant refundExpiredTo succeeded");
+        } catch (bytes memory err) {
+            refundExpToErr = err;
         }
         return IERC721Receiver.onERC721Received.selector;
     }
@@ -919,6 +987,7 @@ contract SharedNameHighestBidAuctionV5Test is SharedNameRegistryV5TestBase {
         assertEq(recv.claimErr(), reent);
         assertEq(recv.refundInvErr(), reent);
         assertEq(recv.refundExpErr(), reent);
+        assertEq(recv.refundExpToErr(), reent);
     }
 
     function testFeeOnTransferTokenRejected() public {
@@ -971,6 +1040,301 @@ contract SharedNameHighestBidAuctionV5Test is SharedNameRegistryV5TestBase {
         vm.prank(bidder1);
         vm.expectRevert(IAuction.UnexpectedDeposit.selector);
         feeAuc.bid(lotId, h, recipient1, 100e6, 10e6, 250, end);
+    }
+
+    // ------------------------------------------------------------------
+    // 9. Round 1 polish regression tests (pushExactRefund, gas, pause, rollback)
+    // ------------------------------------------------------------------
+
+    function _deployQuirkyStack(string memory tld)
+        internal
+        returns (MockQuirkyReturnToken qTok, SharedNameRegistryV5 qReg, SharedNameHighestBidAuctionV5 qAuc, bytes32 qNs)
+    {
+        qTok = new MockQuirkyReturnToken();
+        address[] memory initialCheckers = new address[](1);
+        initialCheckers[0] = checker1;
+        qReg = new SharedNameRegistryV5(admin, address(qTok), treasury, initialCheckers, 1);
+        qAuc = new SharedNameHighestBidAuctionV5(qReg);
+
+        qNs = qReg.namespaceIdFor(tld);
+        uint64 now_ = uint64(vm.getBlockTimestamp());
+        IShared.NamespaceAttestation memory att = IShared.NamespaceAttestation({
+            action: IShared.AttestationAction.Open,
+            namespaceId: qNs,
+            controller: tldController,
+            authorizationHash: keccak256(abi.encode("quirky-auth", tld)),
+            evidenceHash: keccak256(abi.encode("quirky-proof", tld)),
+            observedAt: now_,
+            validUntil: now_ + 30 days,
+            submitBy: now_ + 600,
+            checkerEpoch: qReg.checkerEpoch(),
+            expectedRevision: 0
+        });
+        uint256[] memory keys = new uint256[](1);
+        keys[0] = CHECKER1_KEY;
+        bytes[] memory sigs = _signAttestation(qReg, att, keys);
+        IShared.OpenConfig memory cfg = _defaultOpenConfig(qNs, op, payee, 1000, 8);
+        cfg.enableScope = false;
+        cfg.salesEnabled = true;
+        vm.prank(tldController);
+        qReg.openNamespace(tld, att, sigs, cfg);
+
+        vm.prank(op);
+        qReg.setSeller(qNs, address(qAuc), true);
+
+        qTok.mint(bidder1, 10_000e6);
+        qTok.mint(bidder2, 10_000e6);
+        qTok.mint(bidder3, 10_000e6);
+        vm.prank(bidder1);
+        qTok.approve(address(qAuc), type(uint256).max);
+        vm.prank(bidder2);
+        qTok.approve(address(qAuc), type(uint256).max);
+        vm.prank(bidder3);
+        qTok.approve(address(qAuc), type(uint256).max);
+    }
+
+    function _createQuirkyLot(
+        SharedNameRegistryV5 qReg,
+        SharedNameHighestBidAuctionV5 qAuc,
+        bytes32 qNs,
+        string memory lbl
+    ) internal returns (uint256 lotId, bytes32 h, uint64 start, uint64 end) {
+        vm.startPrank(op);
+        qReg.setPremiumPrices(qNs, _onePrem(lbl, NFS, 10e6));
+        qReg.setReservations(qNs, _oneStr(lbl), _oneAddr(address(qAuc)));
+        start = uint64(vm.getBlockTimestamp() + 10);
+        end = start + 1 hours;
+        lotId = qAuc.createLot(qNs, lbl, 1, 100e6, start, end, 10e6, 250);
+        vm.stopPrank();
+        h = qAuc.getLot(lotId).lotHash;
+    }
+
+    function testBadReturnAfterDebitAndEmptyReturnAcrossAllRefundPaths() public {
+        (MockQuirkyReturnToken qTok, SharedNameRegistryV5 qReg, SharedNameHighestBidAuctionV5 qAuc, bytes32 qNs) =
+            _deployQuirkyStack("quirk");
+
+        // Direct external call to pushExactRefund reverts Unauthorized
+        vm.prank(stranger);
+        vm.expectRevert(IAuction.Unauthorized.selector);
+        qAuc.pushExactRefund(stranger, 1);
+
+        // Path 1: replacement bid — malformed uint256(2), false, short hex"01" after debit + empty return
+        (uint256 lot1, bytes32 h1, uint64 s1, uint64 e1) = _createQuirkyLot(qReg, qAuc, qNs, "qbid");
+        vm.warp(s1);
+
+        // bidder1 bids 100; mode 1 = debit + return uint256(2)
+        vm.prank(bidder1);
+        qAuc.bid(lot1, h1, recipient1, 100e6, 10e6, 250, e1);
+        qTok.setMode(bidder1, 1);
+        vm.prank(bidder2);
+        qAuc.bid(lot1, h1, recipient2, 105e6, 10e6, 250, e1);
+        // Debit was rolled back: auction holds 100 + 105 = 205, bidder1 has 100 credit
+        assertEq(qTok.balanceOf(address(qAuc)), 205e6);
+        assertEq(qAuc.totalEscrowed(), 205e6);
+        assertEq(qAuc.pendingRefunds(bidder1), 100e6);
+
+        // bidder2 mode 2 = debit + return false; bidder3 outbids -> debit rolled back & credit preserved
+        qTok.setMode(bidder2, 2);
+        vm.prank(bidder3);
+        qAuc.bid(lot1, h1, recipient1, 110e6, 10e6, 250, e1);
+        assertEq(qTok.balanceOf(address(qAuc)), 315e6);
+        assertEq(qAuc.totalEscrowed(), 315e6);
+        assertEq(qAuc.pendingRefunds(bidder2), 105e6);
+
+        // bidder3 mode 3 = debit + return hex"01"; bidder1 (who already has 100 credit!) outbids
+        qTok.setMode(bidder3, 3);
+        vm.prank(bidder1);
+        qAuc.bid(lot1, h1, recipient1, 115e6, 10e6, 250, e1);
+        assertEq(qTok.balanceOf(address(qAuc)), 430e6);
+        assertEq(qAuc.totalEscrowed(), 430e6);
+        assertEq(qAuc.pendingRefunds(bidder3), 110e6);
+
+        // Empty return (ret.length == 0) with exact debit succeeds inline (RefundPaid) even with existing credit!
+        uint256 b1BalBefore = qTok.balanceOf(bidder1);
+        qTok.setMode(bidder1, 4);
+        vm.prank(bidder2);
+        qAuc.bid(lot1, h1, recipient2, 120e6, 10e6, 250, e1);
+        assertEq(qTok.balanceOf(bidder1), b1BalBefore + 115e6);
+        assertEq(qAuc.pendingRefunds(bidder1), 100e6); // prior credit untouched
+        assertEq(qTok.balanceOf(address(qAuc)), qAuc.totalEscrowed());
+
+        // Path 2: refundInvalidated with bad return after debit (mode 1) + pre-existing credit on bidder1
+        (uint256 lot2, bytes32 h2, uint64 s2, uint64 e2) = _createQuirkyLot(qReg, qAuc, qNs, "qinv");
+        vm.warp(s2);
+        vm.prank(bidder1);
+        qAuc.bid(lot2, h2, recipient1, 100e6, 10e6, 250, e2);
+        qTok.setMode(bidder1, 1);
+        vm.startPrank(op);
+        qReg.setReservations(qNs, _oneStr("qinv"), _oneAddr(address(0)));
+        qReg.gift(qNs, "qinv", stranger);
+        vm.stopPrank();
+        qAuc.refundInvalidated(lot2);
+        assertEq(qAuc.pendingRefunds(bidder1), 200e6); // 100 prior + 100 from lot2
+        assertEq(qTok.balanceOf(address(qAuc)), qAuc.totalEscrowed());
+
+        // Path 3: refundExpired with short return after debit (mode 3) on bidder2 (who already has 105 credit)
+        vm.warp(e1 + 7 days + 1);
+        qTok.setMode(bidder2, 3);
+        qAuc.refundExpired(lot1);
+        assertEq(qAuc.pendingRefunds(bidder2), 225e6); // 105 prior + 120 from lot1
+        assertEq(qTok.balanceOf(address(qAuc)), qAuc.totalEscrowed());
+
+        // Independent claimRefund(altTo) succeeds exactly once for each credited bidder; second reverts
+        vm.prank(bidder1);
+        assertEq(qAuc.claimRefund(altTo), 200e6);
+        vm.prank(bidder1);
+        vm.expectRevert(IAuction.NoRefundAvailable.selector);
+        qAuc.claimRefund(altTo);
+
+        vm.prank(bidder2);
+        assertEq(qAuc.claimRefund(altTo), 225e6);
+        vm.prank(bidder2);
+        vm.expectRevert(IAuction.NoRefundAvailable.selector);
+        qAuc.claimRefund(altTo);
+
+        vm.prank(bidder3);
+        assertEq(qAuc.claimRefund(altTo), 110e6);
+        assertEq(qTok.balanceOf(altTo), 535e6);
+        assertEq(qAuc.totalEscrowed(), 0);
+        assertEq(qTok.balanceOf(address(qAuc)), 0);
+    }
+
+    function testGasBudget200kSucceedsInlineAndOver300kCredits() public {
+        (MockQuirkyReturnToken qTok, SharedNameRegistryV5 qReg, SharedNameHighestBidAuctionV5 qAuc, bytes32 qNs) =
+            _deployQuirkyStack("gasbud");
+
+        // ~200,000 gas transfer succeeds inline on bid, refundInvalidated, and refundExpired
+        {
+            (uint256 lot1, bytes32 h1, uint64 s1, uint64 e1) = _createQuirkyLot(qReg, qAuc, qNs, "gas1");
+            vm.warp(s1);
+            vm.prank(bidder1);
+            qAuc.bid(lot1, h1, recipient1, 100e6, 10e6, 250, e1);
+
+            qTok.setBurnGas(bidder1, 200_000);
+            uint256 b1Before = qTok.balanceOf(bidder1);
+            vm.prank(bidder2);
+            qAuc.bid(lot1, h1, recipient2, 105e6, 10e6, 250, e1);
+            assertEq(qTok.balanceOf(bidder1), b1Before + 100e6);
+            assertEq(qAuc.pendingRefunds(bidder1), 0);
+
+            // refundExpired with ~200,000 gas succeeds inline
+            qTok.setBurnGas(bidder2, 200_000);
+            uint256 b2Before = qTok.balanceOf(bidder2);
+            vm.warp(e1 + 7 days + 1);
+            qAuc.refundExpired(lot1);
+            assertEq(qTok.balanceOf(bidder2), b2Before + 105e6);
+            assertEq(qAuc.pendingRefunds(bidder2), 0);
+        }
+
+        // refundInvalidated with ~200,000 gas succeeds inline
+        {
+            (uint256 lot2, bytes32 h2, uint64 s2, uint64 e2) = _createQuirkyLot(qReg, qAuc, qNs, "gas2");
+            vm.warp(s2);
+            vm.prank(bidder1);
+            qAuc.bid(lot2, h2, recipient1, 100e6, 10e6, 250, e2);
+            vm.startPrank(op);
+            qReg.setReservations(qNs, _oneStr("gas2"), _oneAddr(address(0)));
+            qReg.gift(qNs, "gas2", stranger);
+            vm.stopPrank();
+            uint256 b1Before = qTok.balanceOf(bidder1);
+            qAuc.refundInvalidated(lot2);
+            assertEq(qTok.balanceOf(bidder1), b1Before + 100e6);
+            assertEq(qAuc.pendingRefunds(bidder1), 0);
+        }
+
+        // >300,000 gas in transfer rolls back only helper and preserves one backed credit, claimable once
+        {
+            (uint256 lot3, bytes32 h3, uint64 s3, uint64 e3) = _createQuirkyLot(qReg, qAuc, qNs, "gas3");
+            vm.warp(s3);
+            vm.prank(bidder1);
+            qAuc.bid(lot3, h3, recipient1, 100e6, 10e6, 250, e3);
+            qTok.setBurnGas(bidder1, 310_000);
+            vm.prank(bidder2);
+            qAuc.bid(lot3, h3, recipient2, 105e6, 10e6, 250, e3);
+            assertEq(qAuc.pendingRefunds(bidder1), 100e6);
+            assertEq(qTok.balanceOf(address(qAuc)), 205e6);
+            assertEq(qAuc.totalEscrowed(), 205e6);
+        }
+
+        vm.prank(bidder1);
+        assertEq(qAuc.claimRefund(altTo), 100e6);
+        vm.prank(bidder1);
+        vm.expectRevert(IAuction.NoRefundAvailable.selector);
+        qAuc.claimRefund(altTo);
+    }
+
+    function testUnderfundedOuterCallRevertsInsufficientRefundGas() public {
+        (uint256 lotId, bytes32 h, uint64 start, uint64 end) = _createDefaultLot("lowgas");
+        vm.warp(start);
+        vm.prank(bidder1);
+        auction.bid(lotId, h, recipient1, 100e6, 10e6, 250, end);
+
+        // Outbid with < 420,000 gas remaining at refund dispatch reverts InsufficientRefundGas
+        vm.prank(bidder2);
+        vm.expectRevert(SharedNameHighestBidAuctionV5.InsufficientRefundGas.selector);
+        auction.bid{gas: 400_000}(lotId, h, recipient2, 105e6, 10e6, 250, end);
+
+        // refundExpired with < 420,000 gas reverts InsufficientRefundGas
+        vm.warp(end + 7 days + 1);
+        vm.expectRevert(SharedNameHighestBidAuctionV5.InsufficientRefundGas.selector);
+        auction.refundExpired{gas: 300_000}(lotId);
+    }
+
+    function testRealCheckerPauseInvalidatesImmediatelyWhileSwitchableIssuanceAndRefreshDoNot() public {
+        (uint256 lotId, bytes32 h, uint64 start, uint64 end) = _createDefaultLot("pausedlot");
+        vm.warp(start);
+        vm.prank(bidder1);
+        auction.bid(lotId, h, recipient1, 100e6, 10e6, 250, end);
+
+        // Negative controls: routine refresh and switchable issuance pause do NOT open refundInvalidated
+        _refresh(tldId, uint64(vm.getBlockTimestamp() + 30 days));
+        vm.expectRevert(IAuction.LotNotInvalidated.selector);
+        auction.refundInvalidated(lotId);
+
+        vm.prank(tldController);
+        registry.setNamespaceIssuance(tldId, false);
+        vm.expectRevert(IAuction.LotNotInvalidated.selector);
+        auction.refundInvalidated(lotId);
+        vm.prank(tldController);
+        registry.setNamespaceIssuance(tldId, true);
+
+        // Real checker pauseNamespace increments bindingRevision irreversibly -> immediate refundInvalidated before end
+        _pauseTld();
+        assertLt(vm.getBlockTimestamp(), end);
+        uint256 b1Before = token.balanceOf(bidder1);
+        vm.prank(stranger);
+        auction.refundInvalidated(lotId);
+
+        assertEq(token.balanceOf(bidder1), b1Before + 100e6);
+        assertEq(auction.activeLotId(tldId, keccak256(bytes("pausedlot"))), 0);
+        assertEq(uint8(auction.getLot(lotId).status), uint8(IAuction.LotStatus.Refunded));
+        assertEq(auction.totalEscrowed(), 0);
+
+        // Second refundInvalidated reverts LotNotActive
+        vm.expectRevert(IAuction.LotNotActive.selector);
+        auction.refundInvalidated(lotId);
+    }
+
+    function testSnapshotRollbackIdReuseRejectedByExpectedLotHash() public {
+        uint256 snap = vm.snapshotState();
+        (uint256 lotIdA, bytes32 hashA, uint64 startA, uint64 endA) = _createDefaultLot("snapa");
+
+        // Simulate chain rollback and ID reuse for a different label
+        vm.revertToState(snap);
+        (uint256 lotIdB, bytes32 hashB, uint64 startB, uint64 endB) = _createDefaultLot("snapb");
+        assertEq(lotIdA, lotIdB);
+        assertTrue(hashA != hashB);
+
+        vm.warp(startB);
+        vm.prank(bidder1);
+        vm.expectRevert(abi.encodeWithSelector(IAuction.LotMismatch.selector, hashB, hashA));
+        auction.bid(lotIdB, hashA, recipient1, 100e6, 10e6, 250, endB);
+
+        vm.prank(op);
+        vm.expectRevert(abi.encodeWithSelector(IAuction.LotMismatch.selector, hashB, hashA));
+        auction.cancelLot(lotIdB, hashA);
+        assertEq(startA, startB);
+        assertEq(endA, endB);
     }
 }
 
